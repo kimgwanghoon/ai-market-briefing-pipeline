@@ -187,8 +187,10 @@ def build_ranked_events(snapshots: List[dict]) -> dict:
                     "research_insight": event.get("research_insight"),
                 }
 
-    risks = sorted((event for event in deduped.values() if event["impact_score"] < 0), key=lambda event: abs(event["impact_score"]), reverse=True)[:5]
-    opportunities = sorted((event for event in deduped.values() if event["impact_score"] > 0), key=lambda event: event["impact_score"], reverse=True)[:5]
+    from pipeline.analysis.newsroom import cluster_news
+    unique_events = cluster_news([event for event in deduped.values() if event['event_type'] == 'news']) + [event for event in deduped.values() if event['event_type'] == 'dart']
+    risks = sorted((event for event in unique_events if event["impact_score"] < 0), key=lambda event: abs(event["impact_score"]), reverse=True)[:5]
+    opportunities = sorted((event for event in unique_events if event["impact_score"] > 0), key=lambda event: event["impact_score"], reverse=True)[:5]
     return {"risks": risks, "opportunities": opportunities}
 
 

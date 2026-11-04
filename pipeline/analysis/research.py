@@ -23,12 +23,26 @@ def compact_fact(value, limit=300):
     cleaned = ' '.join(str(value or '').split())
     if not cleaned:
         return ''
-    sentences = re.split(r'(?<=[.!?다])\s+', cleaned)
-    useful = [sentence for sentence in sentences if len(sentence) >= 24 and not any(
+    cleaned = re.sub(r'\[[^]\n]*(?:기자|사진|특파원)[^]\n]*\]', '', cleaned).strip()
+    cleaned = re.sub(r'\([^)]*(?:사진\s*=|사진\s*제공|무단전재)[^)]*\)', '', cleaned).strip()
+    sentences = re.split(r'(?<=[.!?])\s+|(?<=다)\s+(?=[가-힣A-Z])', cleaned)
+    useful = [sentence.strip() for sentence in sentences if len(sentence.strip()) >= 24 and not any(
         marker in sentence.lower() for marker in ('무단전재', 'copyright', '사진=', '기자=')
     )]
-    result = ' '.join(useful[:2]) or cleaned
-    return result[:limit].rstrip() + ('…' if len(result) > limit else '')
+    chosen = []
+    for sentence in useful:
+        if len(' '.join(chosen + [sentence])) <= limit:
+            chosen.append(sentence)
+        if len(chosen) == 2:
+            break
+    if chosen:
+        return ' '.join(chosen)
+    result = useful[0] if useful else cleaned
+    if len(result) <= limit:
+        return result
+    # A visibly abridged span ends at a word boundary, never inside a number.
+    prefix = result[:max(0, limit-1)].rsplit(' ', 1)[0]
+    return (prefix + '…') if prefix and len(prefix) < limit else '원문이 길어 요약을 생략했습니다. 기사에서 상세 내용을 확인하세요.'
 
 
 def source_time(value):
@@ -179,7 +193,7 @@ def enrich_events(payload):
     seen = set()
     for items in sources:
         for item in items:
-            identity = item.get('event_id') or item.get('url') or item.get('link') or item.get('title')
+            identity = (item.get('url') or item.get('link') or item.get('event_id') or item.get('title'), item.get('source') == 'DART')
             if identity in seen:
                 continue
             seen.add(identity)

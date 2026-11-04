@@ -562,11 +562,24 @@ def fetch_dart_document_excerpt(rcept_no: str, limit: int = 1600) -> str:
         # The landing page is navigation, not filing evidence. Only follow
         # an explicit document viewer call with all required parameters.
         document_match = re.search(r"viewDoc\(\s*['\"](\d+)['\"]\s*,\s*['\"](\d+)['\"]\s*,\s*['\"](\d+)['\"]\s*,\s*['\"](\d+)['\"]\s*,\s*['\"](\d+)['\"]\s*,\s*['\"]([a-zA-Z0-9_.-]+)['\"]\s*\)", viewer.text)
-        if not document_match or document_match.group(1) != rcept_no:
+        keys = ('rcpNo', 'dcmNo', 'eleId', 'offset', 'length', 'dtd')
+        params = dict(zip(keys, document_match.groups())) if document_match else {}
+        if not params:
+            # DART also builds the viewer from per-node JavaScript properties.
+            # Never combine fields belonging to different document nodes.
+            nodes = {}
+            for node, key, value in re.findall(
+                r"(node\w*)\s*\[\s*['\"](rcpNo|dcmNo|eleId|offset|length|dtd)['\"]\s*\]\s*=\s*['\"]([a-zA-Z0-9_.-]+)['\"]", viewer.text
+            ):
+                nodes.setdefault(node, {})[key] = value
+            params = next((v for v in nodes.values() if set(keys) <= v.keys()
+                           and v['rcpNo'] == rcept_no
+                           and all(v[k].isdigit() for k in keys[:-1])), {})
+        if not params or params.get('rcpNo') != rcept_no:
             return ""
         document = requests.get(
             "https://dart.fss.or.kr/report/viewer.do",
-            params=dict(zip(('rcpNo','dcmNo','eleId','offset','length','dtd'), document_match.groups())), headers=headers, timeout=10,
+            params=params, headers=headers, timeout=10,
         )
         document.raise_for_status()
     except requests.RequestException:
@@ -599,7 +612,7 @@ def enrich_dart_document_excerpts(events: List[dict], limit: int = 5) -> List[di
     return enriched
 
 
-def fetch_dart_events(limit: int = 30, diagnostics=None) -> List[dict]:
+def fetch_dart_events(limit: int = 30, diagnostics=None, lookback_days: int = 0) -> List[dict]:
     if diagnostics is not None:
         diagnostics.update(status='not_configured' if not DART_API_KEY else 'failed')
     if not DART_API_KEY:
@@ -607,12 +620,13 @@ def fetch_dart_events(limit: int = 30, diagnostics=None) -> List[dict]:
 
     now = datetime.now(KST)
     target_date = now.strftime("%Y%m%d")
+    start_date = (now - timedelta(days=max(0, min(7, lookback_days)))).strftime("%Y%m%d")
     try:
         response = requests.get(
             "https://opendart.fss.or.kr/api/list.json",
             params={
                 "crtfc_key": DART_API_KEY,
-                "bgn_de": target_date,
+                "bgn_de": start_date,
                 "end_de": target_date,
                 "last_reprt_at": "Y",
                 "page_count": "100",
@@ -629,9 +643,29 @@ def fetch_dart_events(limit: int = 30, diagnostics=None) -> List[dict]:
             diagnostics.update(status='empty' if payload.get('status') == '013' else 'failed')
         return []
 
-    items = payload.get("list", [])
+    items = list(payload.get("list", []))
+    total_pages = int(payload.get('total_page') or 1)
+    pages_read, partial = 1, False
+    for page in range(2, min(total_pages, 3) + 1):
+        try:
+            response = requests.get('https://opendart.fss.or.kr/api/list.json', params={
+                'crtfc_key': DART_API_KEY, 'bgn_de': start_date, 'end_de': target_date,
+                'last_reprt_at': 'Y', 'page_count': '100', 'page_no': str(page),
+            }, timeout=12)
+            response.raise_for_status()
+            batch = response.json()
+            if batch.get('status') != '000':
+                partial = True
+                break
+            items.extend(batch.get('list', []))
+            pages_read += 1
+        except (requests.RequestException, ValueError):
+            partial = True
+            break
     if diagnostics is not None:
-        diagnostics.update(status='ok', received=len(items), total_pages=payload.get('total_page',1))
+        diagnostics.update(status='partial' if partial or pages_read < total_pages else 'ok',
+                           received=len(items), total_pages=total_pages, pages_read=pages_read,
+                           start_date=start_date, end_date=target_date)
     events: List[dict] = []
     seen_keys = set()
     for item in items:
@@ -802,6 +836,10 @@ def domestic_market_condition(indexes: Dict[str, dict]) -> dict:
     if kospi != kospi or kosdaq != kosdaq:
         return {"state": "unavailable", "cap": None, "description": "국내 지수 방향을 충분히 확인하지 못했습니다."}
 
+    if kospi == 0 and kosdaq == 0:
+        return {"state": "flat", "cap": 59.9, "description": "KOSPI와 KOSDAQ의 수집 등락률이 모두 0.00%입니다. 보합인지 개장 직후 시세 미갱신인지 아직 구분할 수 없어 방향 판단을 보류합니다."}
+    if kospi == 0 or kosdaq == 0:
+        return {"state": "one_flat", "cap": 59.9, "description": "국내 지수 하나는 보합으로 표시돼 두 지수의 동반 방향을 확인하기 어렵습니다."}
     average_change = (kospi + kosdaq) / 2
     if kospi < 0 and kosdaq < 0:
         if average_change <= -0.7:
@@ -1494,8 +1532,10 @@ def build_live_event_view(event: dict, event_type: str) -> dict:
 
 
 def build_top_live_events(events: dict, max_count: int = 5) -> List[dict]:
-    def rank(event: dict) -> tuple[float, str]:
+    from pipeline.analysis.newsroom import editorial_priority
+    def rank(event: dict) -> tuple[int, float, str]:
         return (
+            editorial_priority(event),
             abs(float(event.get("impact_score", 0) or 0)),
             str(event.get("published_at", "")),
         )
@@ -1517,6 +1557,8 @@ def build_top_live_events(events: dict, max_count: int = 5) -> List[dict]:
 
 
 def build_rule_points(indexes: Dict[str, dict], sentiment: dict, news: List[dict], darts: List[dict]) -> Tuple[List[str], str]:
+    from pipeline.analysis.research import compact_fact
+    from pipeline.analysis.newsroom import editorial_priority
     market_condition = sentiment.get("market_condition", {})
     market_description = market_condition.get("description", "국내 지수의 방향을 확인하세요.")
     point1 = (
@@ -1528,13 +1570,13 @@ def build_rule_points(indexes: Dict[str, dict], sentiment: dict, news: List[dict
         f"VIX(미국 주식의 불안 정도를 보여주는 지표) {indexes['vix']['change']}를 함께 볼 필요가 있습니다."
     )
 
-    top_news = sorted(news, key=lambda x: abs(x.get("impact_score", 0)), reverse=True)[:1]
+    top_news = sorted(news, key=lambda x: (editorial_priority(x), abs(x.get("impact_score", 0))), reverse=True)[:1]
     top_dart = sorted(darts, key=lambda x: abs(x.get("impact_score", 0)), reverse=True)[:1]
 
     if top_news:
         excerpt = top_news[0].get("article_excerpt", "")
         if excerpt:
-            point3 = f"원문을 확인한 주요 뉴스는 **{top_news[0]['title']}**입니다. 기사 내용은 {excerpt[:260]}"
+            point3 = f"원문을 확인한 주요 뉴스는 **{top_news[0]['title']}**입니다. 기사 내용은 {compact_fact(excerpt, 260)}"
         else:
             point3 = f"**{top_news[0]['title']}**는 제목으로 포착됐지만 원문 본문을 확인하지 못해, 상세 영향 해석은 보류합니다."
     elif top_dart:
@@ -1561,7 +1603,8 @@ def build_llm_points(indexes: Dict[str, dict], sentiment: dict, news: List[dict]
         return build_rule_points(indexes, sentiment, news, darts)
 
     client = OpenAI(api_key=OPENAI_API_KEY, timeout=30, max_retries=1)
-    top_news = sorted(news, key=lambda x: abs(x.get("impact_score", 0)), reverse=True)[:3]
+    from pipeline.analysis.newsroom import editorial_priority
+    top_news = sorted(news, key=lambda x: (editorial_priority(x), abs(x.get("impact_score", 0))), reverse=True)[:3]
     top_dart = sorted(darts, key=lambda x: abs(x.get("impact_score", 0)), reverse=True)[:3]
 
     evidence_by_id = {"sentiment": sentiment}

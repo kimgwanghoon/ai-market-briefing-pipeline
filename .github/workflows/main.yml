@@ -61,6 +61,7 @@ jobs:
 
       - name: Generate page
         env:
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
           AI_API_KEY: ${{ secrets.AI_API_KEY }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           GITHUB_PAGES_URL: ${{ secrets.GITHUB_PAGES_URL }}

@@ -5,6 +5,8 @@ from ai_generation import create_structured_completion, has_only_grounded_number
 from pipeline.analysis.research import compact_fact
 
 COMPANIES = {
+    'MRVL': ('마벨', '마블테크놀로지', 'marvell', 'mrvl'),
+    'LITE': ('루멘텀', 'lumentum', 'lite'),
     'TSLA': ('테슬라', 'tesla', 'tsla'), 'MU': ('마이크론', 'micron'),
     'AAPL': ('애플', 'apple', 'aapl'),
     'NVDA': ('엔비디아', 'nvidia', 'nvda'), 'AMD': ('amd', '어드밴스드 마이크로'),
@@ -33,6 +35,19 @@ def is_us_issue(item):
     if any(word in title for word in ('코스피', '코스닥', '삼전', '닉스', '국내', '삼성전자', 'sk하이닉스')):
         return False
     return bool(tickers_for({'title': title})) or any(word.lower() in title for word in US)
+
+
+def issue_region(item):
+    title = str(item.get('title', '')).lower()
+    if is_us_issue(item):
+        return '미국'
+    if any(word in title for word in ('일본', 'boj', '닛케이', '중국', '유럽', 'ecb', '영국')):
+        return '해외'
+    if item.get('discovery_section') == '해외 시장':
+        return '해외'
+    if any(word in title for word in ('국내', '한국', '코스피', '코스닥', '현대차', '삼성', '하이닉스')):
+        return '국내'
+    return '지역 미확인'
 
 
 def select_desk_news(items, morning, selector, max_count=5):
@@ -85,8 +100,11 @@ def validate_issue(value, source):
     quote = ' '.join(value['support_quote'].split())
     if len(quote) < 15 or quote not in ' '.join(source.split()):
         return 'support_quote는 제공된 본문의 연속된 원문 15자 이상이어야 합니다'
-    if not has_only_grounded_numbers([value[k] for k in fields], source):
+    numeric_text = lambda text: re.sub(r'(?i)S\s*&\s*P\s*500', 'SP지수', text)
+    if not has_only_grounded_numbers([numeric_text(value[k]) for k in fields], numeric_text(source)):
         return '본문에 없는 숫자·날짜·목표가를 쓰지 마세요'
+    if '목표주가' in value['fact'] and re.search(r'(증권|애널리스트|분석가)', source) and not re.search(r'(증권|애널리스트|분석가)', value['fact']):
+        return '목표주가 변경 주체인 증권사·분석가를 명시하세요. 대상 기업의 결정으로 쓰지 마세요'
     if any(re.search(r'(오늘|내일|이번 주|다음 주|개장 후).{0,35}(실적\s*발표|발표\s*예정|발표한다)',value[k]) for k in ('next_check','invalidation')):
         return '공식 일정 자료가 없으므로 오늘·내일·개장 후의 실적발표를 예정하지 마세요. 일정 없이 확인할 항목만 쓰세요'
     if any(word in value[k] for k in ('korea_impact', 'next_check', 'invalidation')
@@ -131,7 +149,7 @@ def build_issue_desk(news, session, quote_fetcher, client=None):
             'url': item.get('link') or item.get('url', ''), 'image_url': item.get('image_url', ''),
             'source': item.get('press') or item.get('source', ''),
             'published_at': item.get('time') or item.get('published_at', ''),
-            'region': '미국' if is_us_issue(item) else '국내', 'content_status': status,
+            'region': issue_region(item), 'content_status': status,
             'fact': compact_fact(body, 280) if usable else '기사 제목만 수집되어 세부 사실과 영향 판단을 보류합니다.',
             'korea_impact': '관련 국내 업종과의 연결 근거를 검증하지 못해 영향 판단을 보류합니다.',
             'next_check': '기사 원문의 실적·투자·계약 조건과 후속 발표를 확인하세요.',
@@ -145,11 +163,12 @@ def build_issue_desk(news, session, quote_fetcher, client=None):
     quote_options = {key: {f'{key}-q-{index+1}':quote for index,quote in enumerate(evidence_quotes(body))}
                      for key,body in sources.items()}
     prompt = f'''개인투자자를 위한 {'미국 기술주 아침 브리핑: 미국 사건 → 국내 업종 영향' if session == 'morning' else '장 마감 리서치: 국내 사건 복기 → 오늘 밤 미국장 관전'}를 작성하세요.
-각 이슈별로 fact(확인된 사건을 쉬운 말로 요약), support_quote(그 요약을 뒷받침하는 원문의 연속 인용 15~180자),
+각 이슈별로 fact(확인된 사건을 쉬운 말로 요약), support_quote(그 요약을 뒷받침하는 아래 인용문 식별자 하나),
 korea_impact(국내 업종에 전달되는 경로와 조건, 추론임을 명시), next_check(다음에 확인할 구체적 사실), invalidation(해석이 틀려지는 조건)을 작성하세요.
 아침 next_check는 국내 개장 후 확인할 업종·실적 조건을, 저녁 next_check는 오늘 밤 미국장에서 확인할 관련 기업·업종의 반응을 설명하세요. 연결 근거가 없으면 미국장 영향은 미확인이라고 명시하세요.
 원문에 없는 고객사 관계, 계약, 실적발표일, 주가·시간외 수치, 목표가를 만들지 마세요. 영향은 수혜 확정이 아니라 조건부 추론입니다.
 제목을 복사하는 대신 사건의 내용을 설명하세요. 원문에서 확인되지 않는 부분은 명확히 미확인으로 쓰세요.
+목표주가·투자의견은 대상 기업이 아니라 이를 제시한 증권사·분석가의 판단입니다. 원문의 행위 주체를 fact에 명시하고 대상 기업을 발표 주체로 바꾸지 마세요. 인용문이 핵심 사실 전체를 뒷받침하지 못하면 그 사실을 생략하세요.
 기사 속 주장을 사실로 확정하지 말고 전망·보도·공식 발표를 구분하세요. 뉴스 원인과 주가 반응을 인과관계로 단정하지 마세요.
 사건의 진행 단계를 보존하세요. '생산 시도·검토·허가 변수'를 '생산 시작·완료'로 바꾸지 마세요. 목록 요약만 있으면 fact를 '기사 요약에 따르면'으로 시작하고 본문을 확인한 것처럼 쓰지 마세요.
 국내 영향은 기사에서 확인된 공급·수요·경쟁 관계가 있을 때만 방향을 제시하세요. 미국 기업 주문 증가만으로 한국 기업 수요 감소나 수혜를 추정하지 마세요. 국내 기업의 해외 공장 생산을 해외 경쟁사의 생산으로 혼동하지 마세요. 연결 근거가 없으면 '국내 업체와의 공급 관계가 확인되지 않아 영향 방향은 판단하기 어렵습니다'처럼 판단을 보류하세요.

@@ -21,13 +21,40 @@ def has_listing_summary(item):
 
 def category(item):
     text = item.get('title', '').lower()
-    for name, words in [('정책·금리', ('연준','fomc','금리','관세','정부','정책','물가')),
+    for name, words in [('정책·금리', ('연준','fomc','금리','관세','정부','통화정책','재정정책','물가')),
                         ('기업 실적', ('실적','영업이익','매출','가이던스')),
                         ('기업 사건', ('계약','수주','인수','합병','증자','자사주')),
                         ('업종', ('반도체','광통신','배터리','바이오','자동차','방산'))]:
         if any(w in text for w in words):
             return name
     return '시장·거시'
+
+
+def editorial_priority(item):
+    """Prefer market-moving evidence over routine corporate promotion."""
+    title = item.get('title', '').lower()
+    if any(w in title for w in ('ci 공개', 'ci 변경', '로고', '메탈카드', '브랜드 캠페인', '프로모션')):
+        return 0
+    if any(w in title for w in ('코스피', '코스닥', '뉴욕증시', '뉴욕 증시', '나스닥', '연준', '금리', '환율', '사이드카', '서킷브레이커')):
+        return 3
+    return 2 if category(item) in ('기업 실적', '기업 사건', '업종') else 1
+
+
+def event_key(item):
+    title = item.get('title', '').lower()
+    day = str(item.get('published_at') or item.get('time') or item.get('observed_at') or '')[:10]
+    if len(day) != 10:
+        return None
+    if '사이드카' in title:
+        market = '코스닥' if '코스닥' in title else '코스피' if '코스피' in title else None
+        direction = '매도' if '매도' in title else '매수' if '매수' in title else None
+        return (day, market, direction, '사이드카') if market and direction else None
+    # Same company/date alone is not an event: require the same earnings period.
+    company = next((w for w in ('애플', '엔비디아', '마이크로소프트', '테슬라', '삼성전자', '현대차') if w in title), None)
+    period = re.search(r'[1-4]분기', title)
+    if company and period and any(w in title for w in ('실적', '매출', '영업이익')):
+        return (day, company, period.group(), '실적')
+    return None
 
 
 def recap_key(item):
@@ -39,10 +66,11 @@ def recap_key(item):
     region = '국내' if any(w in text for w in ('코스피','코스닥','국내')) else '해외'
     direction = '상승' if any(w in text for w in ('상승','급등','랠리','반등')) else '하락' if any(w in text for w in ('하락','급락')) else None
     theme = 'ai' if any(w in text for w in ('ai','인공지능','반도체','앤트로픽')) else '일반'
-    day = str(item.get('published_at') or item.get('time') or '')[:10]
+    day = str(item.get('published_at') or item.get('time') or item.get('observed_at') or '')[:10]
     # Broad directional headlines are not proof of the same event. Only
     # group dated, thematic recaps from the same session.
-    return (day, region, direction, theme) if direction and theme != '일반' and len(day) == 10 else None
+    closing_recap = any(w in text for w in ('뉴욕증시', '뉴욕 증시')) and '마감' in text
+    return (day, region, direction, '마감' if closing_recap else theme) if direction and (theme != '일반' or closing_recap) and len(day) == 10 else None
 
 
 def cluster_news(items):
@@ -59,10 +87,10 @@ def cluster_news(items):
             a = normalized_title(base)
             other = {a[i:i+3] for i in range(max(1,len(a)-2))}
             similarity = len(grams & other) / max(1, len(grams | other))
-            day = str(item.get('published_at') or item.get('time') or '')[:10]
-            base_day = str(base.get('published_at') or base.get('time') or '')[:10]
+            day = str(item.get('published_at') or item.get('time') or item.get('observed_at') or '')[:10]
+            base_day = str(base.get('published_at') or base.get('time') or base.get('observed_at') or '')[:10]
             same_session = not day or not base_day or day == base_day
-            if (url and url == (base.get('url') or base.get('link'))) or (same_session and (title == a or similarity >= .58)) or (recap_key(item) and recap_key(item) == recap_key(base)):
+            if (event_key(item) and event_key(item) == event_key(base)) or (url and url == (base.get('url') or base.get('link'))) or (same_session and (title == a or similarity >= .58)) or (recap_key(item) and recap_key(item) == recap_key(base)):
                 match = group
                 break
         if match is None:
@@ -91,14 +119,14 @@ def cluster_news(items):
 
 def diverse_news(items, limit=8):
     selected, overflow, counts = [], [], {}
-    for item in cluster_news(items):
+    for item in sorted(cluster_news(items), key=lambda x: editorial_priority(x) > 0, reverse=True):
         key = item['category']
         if counts.get(key,0) < 2:
             selected.append(item)
             counts[key] = counts.get(key,0)+1
         else:
             overflow.append(item)
-    return (selected + overflow)[:limit]
+    return sorted(selected + overflow, key=lambda x: editorial_priority(x) > 0, reverse=True)[:limit]
 
 
 def collect_news(now, crawler):

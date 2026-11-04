@@ -149,7 +149,7 @@ def daily(store):
     news = m.enrich_selected_news(select_desk_news(raw_news, m.IS_MORNING, m.select_top_news, max_count=8), limit=8)
     import intraday as intraday_collectors
     dart_status = {}
-    darts = intraday_collectors.enrich_dart_document_excerpts(intraday_collectors.score_dart_events(intraday_collectors.fetch_dart_events(limit=50, diagnostics=dart_status)))
+    darts = intraday_collectors.enrich_dart_document_excerpts(intraday_collectors.score_dart_events(intraday_collectors.fetch_dart_events(limit=50, diagnostics=dart_status, lookback_days=(3 if now.weekday() == 0 else 1) if m.IS_MORNING else 0)))
     darts = display_events(darts)
     session = edition_context(indexes, history, now)
     client = m.OpenAI(api_key=m.OPENAI_API_KEY, timeout=45, max_retries=1) if m.OPENAI_API_KEY else None
