@@ -436,12 +436,11 @@ def fetch_news_article_excerpt(url: str, limit: int = 1400, media: dict | None =
     allowed_hosts = {"n.news.naver.com", "news.naver.com", "finance.naver.com", "m.stock.naver.com"}
     if parsed.scheme != "https" or parsed.netloc not in allowed_hosts:
         return ""
-    try:
-        response = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
-        response.raise_for_status()
-    except requests.RequestException:
+    from pipeline.safe_http import read_html
+    html = read_html(url, {"n.news.naver.com", "news.naver.com", "finance.naver.com", "m.stock.naver.com"}, getter=requests.get)
+    if html is None:
         return ""
-    soup = BeautifulSoup(response.text, "html.parser")
+    soup = BeautifulSoup(html, "html.parser")
     if media is not None:
         media['image_url'] = article_image(soup, url) or image_url(media.get('image_url'), url)
     for node in soup(["script", "style", "noscript"]):

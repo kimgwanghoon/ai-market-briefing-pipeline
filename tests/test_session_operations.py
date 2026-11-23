@@ -96,7 +96,7 @@ class SessionOperationsTests(unittest.TestCase):
         self.assertEqual(due_slots(datetime(2026, 10, 24, 8, 45, tzinfo=KST)), [])
         [(kind, target)] = due_slots(datetime(2026,10,24,10,tzinfo=KST))
         self.assertEqual((kind,target.day,target.hour),('weekly',19,0))
-        for hour, minute, kind, target_hour, target_minute in [(8,45,'daily',8,0),(9,45,'live',9,0),(16,15,'live',15,30),(18,45,'daily',18,0)]:
+        for hour, minute, kind, target_hour, target_minute in [(8,45,'daily',8,0),(10,15,'live',9,30),(16,15,'live',15,30),(18,45,'daily',18,0)]:
             [(actual_kind, target)] = due_slots(datetime(2026, 10, 20, hour, minute, tzinfo=KST))
             self.assertEqual((actual_kind, target.hour, target.minute), (kind,target_hour,target_minute))
 

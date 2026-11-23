@@ -499,13 +499,11 @@ def fetch_news_article_excerpt(url: str, limit: int = 1400, media: dict | None =
     parsed = urlparse(url)
     if parsed.scheme != "https" or parsed.netloc not in {"finance.naver.com", "m.stock.naver.com", "n.news.naver.com", "news.naver.com", "news.google.com"}:
         return ""
-    try:
-        response = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
-        response.raise_for_status()
-    except requests.RequestException:
+    from pipeline.safe_http import read_html
+    html = read_html(url, {"finance.naver.com", "m.stock.naver.com", "n.news.naver.com", "news.naver.com", "news.google.com"}, getter=requests.get)
+    if html is None:
         return ""
-
-    soup = BeautifulSoup(response.text, "html.parser")
+    soup = BeautifulSoup(html, "html.parser")
     if media is not None:
         media['image_url'] = article_image(soup, url) or image_url(media.get('image_url'), url)
     for node in soup(["script", "style", "noscript"]):
@@ -1055,6 +1053,10 @@ def build_sentiment(indexes: Dict[str, dict], news: List[dict], darts: List[dict
     news_score = aggregate_event_score(news)
     dart_score = aggregate_event_score(darts, limit=10)
     market_score = market_reaction_score(indexes)
+    if calibration.get('mode') == 'descriptive_fixed':
+        # Domestic session movement is primary; old US closes are context only.
+        pct = average([parse_change_percent(indexes.get(k, {}).get('change', '')) for k in ('kospi','kosdaq')])
+        market_score = clamp(pct * 4, -12, 12) if pct == pct else 0.0
     confirmed_sector_scores = [
         float(item.get("final_score", 0))
         for item in sector_rotation.get("scores", [])[:3]
@@ -1070,8 +1072,8 @@ def build_sentiment(indexes: Dict[str, dict], news: List[dict], darts: List[dict
     # are excluded until both a news mention and a market-price confirmation exist.
     requested_weights = {
         "market": max(0.4, float(calibrated_weights.get("market", 0.35))),
-        "news": max(0.0, float(calibrated_weights.get("news", 0.2))),
-        "dart": max(0.0, float(calibrated_weights.get("dart", 0.25))),
+        "news": max(0.0, float(calibrated_weights.get("news", 0.2))) if news else 0.0,
+        "dart": max(0.0, float(calibrated_weights.get("dart", 0.25))) if darts else 0.0,
         "sector": min(0.2, max(0.0, float(calibrated_weights.get("sector", 0.2)))) if confirmed_sector_scores else 0.0,
     }
     weight_total = sum(requested_weights.values()) or 1.0
@@ -1082,6 +1084,11 @@ def build_sentiment(indexes: Dict[str, dict], news: List[dict], darts: List[dict
         "dart": normalize_component(dart_score, stats.get("dart", {})),
         "sector": normalize_component(sector_score, stats.get("sector", {})),
     }
+
+    if calibration.get('mode') == 'descriptive_fixed':
+        # Fixed zero-centred scales: no historical median shifts and no fitting to future returns.
+        normalized = {key: round(clamp(value / scale, -3, 3), 4) for key, value, scale in (
+            ('market', market_score, 4), ('news', news_score, 4), ('dart', dart_score, 4), ('sector', sector_score, 4))}
 
     total = 25 * (
         normalized["market"] * float(weights.get("market", 0.35))

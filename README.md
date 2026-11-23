@@ -23,10 +23,7 @@
 POST `https://api.github.com/repos/kimgwanghoon/ai-market-briefing-pipeline/actions/workflows/main.yml/dispatches`
 Body: `{"ref":"master"}`
 
-장중 정각: `50 8-14 * * MON-FRI` → 09:00~15:00
-Body: `{"ref":"master","inputs":{"align_to_target":"true","target_minute":"00"}}`
-
-장중 마지막: `20 15 * * MON-FRI` → 15:30
+장중: `30 9,11,13,15 * * MON-FRI` (09:30·11:30·13:30·15:30 KST)
 Body: `{"ref":"master","inputs":{"align_to_target":"true","target_minute":"30"}}`
 
 장중 URL: `https://api.github.com/repos/kimgwanghoon/ai-market-briefing-pipeline/actions/workflows/intraday.yml/dispatches`
@@ -43,9 +40,9 @@ Vercel Root Directory: apps/web. 환경변수: SUPABASE_URL, SUPABASE_PUBLISHABL
 ## 운영 감시와 복구
 
 publication-health.yml은 QStash와 독립적으로 예약분 발행·Discord 상태를 점검합니다.
-평일 데일리 08:45/18:45, 장중 매 정각분 :45, 15:30분은 16:15 KST에 확인합니다.
+평일 데일리 08:45/18:45, 장중 10:15·12:15·14:15·16:15 KST에 확인합니다.
 주간 보고서는 토요일 10:00 KST에 해당 주 발행을 확인합니다.
-GitHub cron 자체 지연·중단 및 Discord 장애까지 보장하는 감시가 아니며, 거래소 휴일 캘린더는 아직 연결하지 않았습니다.
+GitHub cron 자체 지연·중단 및 Discord 장애까지 보장하는 감시가 아니며, 거래소 휴일은 장중 예약을 제외하며 임시 거래시간 변경은 캘린더 갱신 또는 별도 예약이 필요합니다.
 실패 알림은 Actions 실행 링크만 전달하며 비밀 값·API 오류 본문을 기록하지 않습니다.
 미발행: QStash 전달 → Actions 로그 → pipeline_runs 상태 순서로 확인합니다.
 DB GET은 일시 오류만 제한적으로 재시도합니다. 발행·알림 POST는 자동 재생성하지 않습니다.
@@ -83,3 +80,5 @@ npm run test:ui
 
 DB 계약 테스트는 로컬 임시 PGlite를 사용하며 운영 DB에 테스트 데이터를 쓰지 않습니다.
 화면은 데스크톱/모바일·과거 보고서·빈 데이터·조회 실패 상태를 검증합니다.
+
+시장 온도 v3는 현재 국내 지수와 가용 뉴스·공시·업종 근거의 상태 지표입니다. 방향성은 별도 30/60/120분·마감 검증을 통해 확인하며, 모델은 아직 미채택입니다. [검증 결과](docs/STAGE12_VALIDATION.md).

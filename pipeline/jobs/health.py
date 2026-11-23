@@ -13,8 +13,8 @@ def scheduled_check_time(now, cron):
     """Preserve the intended check slot if GitHub starts the cron late."""
     schedules = {
         '45 23 * * 0-4': (45, [23], {6,0,1,2,3}),
-        '45 0-6,9 * * 1-5': (45, [0,1,2,3,4,5,6,9], {0,1,2,3,4}),
-        '15 7 * * 1-5': (15, [7], {0,1,2,3,4}),
+        '45 9 * * 1-5': (45, [9], {0,1,2,3,4}),
+        '15 1,3,5,7 * * 1-5': (15, [1,3,5,7], {0,1,2,3,4}),
         '0 1 * * 6': (0, [1], {5}),
     }
     if cron not in schedules:
@@ -41,10 +41,12 @@ def due_slots(now):
     # Each scheduled invocation checks one edition once, after a grace period.
     if now.hour in (8, 18) and now.minute >= 40:
         slots.append(('daily', now.replace(minute=0, second=0, microsecond=0)))
-    if 9 <= now.hour <= 15 and now.minute >= 40:
-        slots.append(('live', now.replace(minute=0, second=0, microsecond=0)))
-    if now.hour == 16 and now.minute >= 15:
-        slots.append(('live', now.replace(hour=15, minute=30, second=0, microsecond=0)))
+    if now.hour in (10, 12, 14, 16) and now.minute >= 15:
+        from pipeline.analysis.calendar import session_bounds
+        target = (now-timedelta(hours=1)).replace(minute=30, second=0, microsecond=0)
+        bounds = session_bounds(target.date())
+        if bounds and bounds[0] <= target <= bounds[1]:
+            slots.append(('live', target))
     return slots
 
 

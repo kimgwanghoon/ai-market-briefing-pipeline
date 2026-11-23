@@ -18,7 +18,7 @@ export type Payload = {
   market_participation?: { up: number; down: number; flat: number; state: string; basis: string; limitation: string };
   market_trend?: { at: string; kospi?: string | number; kosdaq?: string | number; temperature?: number }[];
   evidence_quality?: { article_verified?: number; filing_verified?: number; listing_summary?: number; title_only?: number };
-  comparison?: { delta?: number }; reliability?: { status?: string; guidance?: string; evaluated?: number; hit_rate?: string; false_alarm_rate?: string; basis?: string };
+  comparison?: { delta?: number }; reliability?: { mode?: string; horizons?: Record<string, {samples: number; momentum: {hit_rate: number | null}; neutral: {hit_rate: number | null}; legacy: {samples: number; hit_rate: number | null}}>; status?: string; guidance?: string; evaluated?: number; hit_rate?: string; false_alarm_rate?: string; basis?: string };
   market_snapshot?: {id: string; schema: string; cross_source_validation: string};
   risk_events?: Event[]; opportunity_events?: Event[];
   research?: { screening?: {universe:number; evidence:number; quote_requested:number; qualified:number}; method: string; empty_reason: string; sectors: { name: string; stance: string; basis: string; evidence: Event[] }[]; stocks: Stock[] };

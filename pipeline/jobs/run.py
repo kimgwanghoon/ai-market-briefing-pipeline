@@ -91,7 +91,8 @@ def target_time(kind, now):
         return now.replace(second=0, microsecond=0)
     if kind == 'weekly':
         return (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
-    return now.replace(minute=30 if now.hour == 15 and now.minute >= 30 else 0, second=0, microsecond=0)
+    from pipeline.analysis.calendar import scheduled_slot
+    return scheduled_slot(now) or now.replace(second=0, microsecond=0)
 
 
 def daily(store):
@@ -104,13 +105,16 @@ def daily(store):
     indexes.update({k: m.get_index_data(t) for k, t in
                     {'sp500': '^GSPC', 'dow': '^DJI', 'nasdaq': '^IXIC', 'ewy': 'EWY',
                      'vix': '^VIX', 'usdkrw': 'KRW=X', 'us10y': '^TNX', 'wti': 'CL=F'}.items()})
-    if now.hour < 9:
+    from pipeline.analysis.calendar import session_bounds, mark_us_reference
+    bounds = session_bounds(now.date())
+    if not bounds or now < bounds[0]:
         for key in ('kospi', 'kosdaq'):
             indexes[key] = {**indexes[key], 'market_status': '전일 종가 · 개장 전'}
     history = store.history('daily', limit=7)
     observation_history = history + store.history('live', limit=16)
     indexes = retain_identical_close(indexes, observation_history)
     indexes = exclude_invalid_observations(indexes, observation_history)
+    indexes = mark_us_reference(indexes, now)
     m.require_market_coverage(indexes, minimum=6, required=('kospi', 'kosdaq'))
     daily_overview = m.build_daily_overview(indexes, m.IS_MORNING)
     cross_source = crosscheck(indexes, m.get_index_data)
@@ -152,6 +156,8 @@ def daily(store):
     darts = intraday_collectors.enrich_dart_document_excerpts(intraday_collectors.score_dart_events(intraday_collectors.fetch_dart_events(limit=50, diagnostics=dart_status, lookback_days=(3 if now.weekday() == 0 else 1) if m.IS_MORNING else 0)))
     darts = display_events(darts)
     session = edition_context(indexes, history, now)
+    if not bounds:
+        session['limits'] += ' 오늘 국내 정규장은 휴장입니다. 다음 국내 거래일에 확인하세요.'
     client = m.OpenAI(api_key=m.OPENAI_API_KEY, timeout=45, max_retries=1) if m.OPENAI_API_KEY else None
     session['issues'] = build_issue_desk(news, session['session'], m.get_index_data, client)
     session['coverage'] = {'selected': len(news), 'us': sum(i['region'] == '미국' for i in session['issues']),
@@ -177,22 +183,32 @@ def daily(store):
 def live(store):
     import intraday as i
     history = store.history('live', limit=400)
-    stats = i.build_component_stats(history)
-    result = i.calibrate_weights(history, stats)
+    stats = {}
+    result = {'weights': {'market': .65, 'news': .2, 'dart': .1, 'sector': .05}, 'mode': 'descriptive_fixed'}
     calibration = {'stats': stats, 'weights': result.get('weights', {'market': .35, 'news': .2, 'dart': .25, 'sector': .2}),
                    'metric': result.get('metric', 0), 'samples': result.get('samples', 0),
-                   'model_version': 'v2.0-calibrated', 'mode': result.get('mode', 'default')}
+                   'model_version': 'v3.0-descriptive', 'mode': result.get('mode', 'default')}
     indexes = i.fetch_market_signals()
     observation_history = history[:16] + store.history('daily', limit=7)
     indexes = retain_identical_close(indexes, observation_history)
     checked = exclude_invalid_observations(indexes, observation_history)
-    # Retry only rejected required quotes. Never substitute old prices as live.
-    for key, ticker in (('kospi', 'KOSPI'), ('kosdaq', 'KOSDAQ')):
-        if checked[key].get('market_status') == '검증 제외':
-            import time
-            time.sleep(2)
-            indexes[key] = i.get_korean_index_data(ticker)
-    indexes = exclude_invalid_observations(indexes, observation_history)
+    # Require same-session, time-valid Korean quotes; retry pending final close.
+    from pipeline.analysis.calendar import session_bounds, valid_live_quote, mark_us_reference
+    import time
+    for attempt in range(4):
+        observed = datetime.now(KST)
+        bounds = session_bounds(observed.date())
+        checked = exclude_invalid_observations(indexes, observation_history)
+        invalid = [key for key in ('kospi','kosdaq') if not valid_live_quote(checked[key], observed, bounds)]
+        if not invalid:
+            indexes = checked
+            break
+        if attempt == 3:
+            raise ValueError('Required market data missing: fresh Korean session quotes')
+        time.sleep(15)
+        for key in invalid:
+            indexes[key] = i.get_korean_index_data(key.upper())
+    indexes = mark_us_reference(indexes, datetime.now(KST))
     i.require_market_coverage(indexes, minimum=5, required=('kospi', 'kosdaq'))
     observation = snapshot(indexes, observation_history)
     from pipeline.analysis.newsroom import collect_news, diverse_news, collection_quality
@@ -226,9 +242,11 @@ def live(store):
                'sector_rotation': sectors, 'market_participation': market_participation(indexes),
                'market_trend': short_market_trend(history, indexes), 'calibration': calibration,
                'execution': {'scheduled_target_kst': os.getenv('SCHEDULE_TARGET_KST', '')}}
-    payload['day_over_day'] = i.build_day_over_day_comments(payload, history)
-    payload['comparison'] = i.build_score_comparison(payload, history)
-    payload['reliability'] = i.compute_reliability(history)
+    comparable = [r for r in history if r.get('sentiment', {}).get('model_version') == sentiment['model_version']]
+    payload['day_over_day'] = i.build_day_over_day_comments(payload, comparable)
+    payload['comparison'] = i.build_score_comparison(payload, comparable)
+    from pipeline.analysis.direction import evaluate_history
+    payload['reliability'] = evaluate_history(history)
     return payload
 
 
@@ -271,6 +289,12 @@ def run(kind):
         raise ValueError('Set SITE_URL to the deployed HTTPS frontend URL before cutover')
     store, token = Store(), str(uuid.uuid4())
     target = target_time(kind, datetime.now(KST))
+    if kind == 'live' and os.getenv('SCHEDULE_TARGET_KST'):
+        from pipeline.analysis.calendar import session_bounds
+        bounds = session_bounds(target.date())
+        if not bounds or not bounds[0] <= target <= bounds[1]:
+            print('Outside regular KRX session; live publication skipped')
+            return
     claim = store.claim(kind, target.isoformat(), token)
     if not claim:
         print('Target already claimed or completed; skipped')

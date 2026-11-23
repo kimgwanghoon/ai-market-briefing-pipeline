@@ -17,8 +17,8 @@ export function indicator(p: Payload) {
   const beforeClamp = 50 + parts.reduce((sum,x)=>sum+x.value,0);
   const clamped = Math.min(100,Math.max(0,beforeClamp));
   // Old snapshots round normalized inputs: disclose the small rounding difference.
-  if (Math.abs(clamped - s.score) > .15) return null;
-  return {parts, clamp:clamped-beforeClamp, rounding:s.score-clamped};
+  if (Math.abs(clamped - s.score) > .15 && !s.model_version?.startsWith("v3")) return null;
+  return {parts, clamp:s.model_version?.startsWith("v3") ? s.score-beforeClamp : clamped-beforeClamp, rounding:s.model_version?.startsWith("v3") ? 0 : s.score-clamped};
 }
 
 export function observationAge(m: Market, generatedAt: string) {

@@ -387,6 +387,11 @@ class SentimentContractTests(unittest.TestCase):
         response = Mock()
         response.text = "<html><body><div id='articleBodyContents'>본문 핵심 내용입니다. 공급 일정과 실적 전망이 포함됩니다.</div></body></html>"
         response.raise_for_status.return_value = None
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.status_code = 200
+        response.headers = {}
+        response.iter_content = Mock(return_value=[response.text.encode()])
         with patch("intraday.requests.get", return_value=response) as request:
             excerpt = intraday.fetch_news_article_excerpt("https://finance.naver.com/news/news_read.naver?article_id=1")
         self.assertIn("공급 일정", excerpt)
@@ -611,6 +616,11 @@ class DailyOverviewTests(unittest.TestCase):
         response = Mock()
         response.text = "<html><head><meta property='og:image' content='https://imgnews.pstatic.net/test.jpg'></head><body><div id='dic_area'>기사 본문 수치와 실적 내용입니다.</div></body></html>"
         response.raise_for_status.return_value = None
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.status_code = 200
+        response.headers = {}
+        response.iter_content = Mock(return_value=[response.text.encode()])
         with patch("main.requests.get", return_value=response):
             article = main.enrich_selected_news([{"link": "https://n.news.naver.com/mnews/article/001/1", "description": "목록 요약"}])[0]
         self.assertEqual(article["content_status"], "article_verified")
