@@ -20,10 +20,12 @@ def has_listing_summary(item):
 
 
 def category(item):
+    if item.get('official_filing'):return '기업 사건'
+    if item.get('source')=='Fed':return '정책·금리'
     text = item.get('title', '').lower()
-    for name, words in [('정책·금리', ('연준','fomc','금리','관세','정부','통화정책','재정정책','물가')),
-                        ('기업 실적', ('실적','영업이익','매출','가이던스')),
-                        ('기업 사건', ('계약','수주','인수','합병','증자','자사주')),
+    for name, words in [('정책·금리', ('연준','fomc','monetary policy','금리','관세','정부','통화정책','재정정책','물가')),
+                        ('기업 실적', ('실적','영업이익','매출','가이던스','financial results','earnings','revenue')),
+                        ('기업 사건', ('계약','수주','인수','합병','증자','자사주','acquisition','partnership','offering')),
                         ('업종', ('반도체','광통신','배터리','바이오','자동차','방산'))]:
         if any(w in text for w in words):
             return name
@@ -104,7 +106,7 @@ def cluster_news(items):
         item = dict(group[0])
         item['category'] = category(item)
         related = [source for x in group for source in x.get('related_sources', [])]
-        related += [{'title': x.get('title'), 'url': x.get('url') or x.get('link'), 'source': x.get('source') or x.get('press')} for x in group[1:]]
+        related += [{'title': x.get('title'), 'url': x.get('url') or x.get('link'), 'source': x.get('source') or x.get('press'), 'published_at':x.get('published_at') or x.get('time'), 'official_source':bool(x.get('official_source')), 'official_filing':bool(x.get('official_filing'))} for x in group[1:]]
         seen = {item.get('url') or item.get('link')}
         item['related_sources'] = []
         for source in related:
@@ -159,4 +161,4 @@ def collection_quality(raw, selected, sources):
     return {'candidate_count':len(raw), 'distinct_events':len(unique), 'selected':len(selected),
             'duplicate_ratio':round(1-len(unique)/len(raw),3) if raw else 0,
             'body_count':verified, 'body_ratio':round(verified/len(selected),3) if selected else 0,
-            'sources':sources}
+            'sources':sources, 'official_count':sum(bool(x.get('official_source')) for x in selected), 'new_count':sum(x.get('event_freshness')!='carry' for x in selected), 'carry_count':sum(x.get('event_freshness')=='carry' for x in selected), 'reused_body_count':sum(bool(x.get('body_reused')) for x in selected)}

@@ -125,7 +125,13 @@ def daily(store):
             indexes[key] = {**indexes[key], 'market_status': daily_overview['korea_session_label']}
     observation = snapshot(indexes, observation_history)
     from pipeline.analysis.newsroom import collect_news, collection_quality
+    from pipeline.analysis.editorial import ranked_news, ranked_filings, enrich_candidates, evidence_cache
+    from pipeline.analysis.official import collect_official, official_excerpt, collect_company_filings
     raw_news, source_status = collect_news(now, m.crawl_naver_news)
+    official, statuses = collect_official(now)
+    raw_news += official; source_status += statuses
+    company, company_status=collect_company_filings(now if m.IS_MORNING else datetime.now(KST))
+    raw_news += company; source_status.append(company_status)
     # Broaden daily evidence beyond the domestic stock section. Google RSS is
     # a discovery source, not an assertion that the article body was verified.
     from intraday import fetch_google_market_news
@@ -149,27 +155,34 @@ def daily(store):
         item.pop('dt', None)
     # Select and read the actual articles before asking the editor to write.
     # This keeps the daily conclusion connected to the same evidence readers see.
-    from pipeline.analysis.daily_desk import select_desk_news, build_issue_desk
-    news = m.enrich_selected_news(select_desk_news(raw_news, m.IS_MORNING, m.select_top_news, max_count=8), limit=8)
+    from pipeline.analysis.daily_desk import build_issue_desk
+    cache = evidence_cache(observation_history, now)
+    past_urls={x.get('url') or x.get('link') for r in observation_history for x in r.get('events',{}).get('news',[])}
+    for item in raw_news:
+        item['event_freshness']='carry' if (item.get('url') or item.get('link')) in past_urls else 'new'
+    def fetch(url, media): return official_excerpt(url) or m.fetch_news_article_excerpt(url, media=media)
+    news = ranked_news(enrich_candidates(raw_news, cutoff, fetch, cache), cutoff, 8, morning=m.IS_MORNING)
     import intraday as intraday_collectors
     dart_status = {}
-    darts = intraday_collectors.enrich_dart_document_excerpts(intraday_collectors.score_dart_events(intraday_collectors.fetch_dart_events(limit=50, diagnostics=dart_status, lookback_days=(3 if now.weekday() == 0 else 1) if m.IS_MORNING else 0)))
-    darts = display_events(darts)
+    darts = intraday_collectors.enrich_dart_document_excerpts(intraday_collectors.score_dart_events(intraday_collectors.fetch_dart_events(limit=50, diagnostics=dart_status, lookback_days=(3 if now.weekday() == 0 else 1) if m.IS_MORNING else 0)), cache=cache)
+    darts = ranked_filings(darts)
+    dart_status.update(selected=len(darts), body_count=sum(x.get('content_status')=='filing_verified' for x in darts))
     session = edition_context(indexes, history, now)
     if not bounds:
         session['limits'] += ' 오늘 국내 정규장은 휴장입니다. 다음 국내 거래일에 확인하세요.'
     client = m.OpenAI(api_key=m.OPENAI_API_KEY, timeout=45, max_retries=1) if m.OPENAI_API_KEY else None
-    session['issues'] = build_issue_desk(news, session['session'], m.get_index_data, client)
+    issue_usage = {}
+    session['issues'] = build_issue_desk(news, session['session'], m.get_index_data, client, strict_facts=True, usage_metadata=issue_usage)
+    session['analysis_usage'] = issue_usage
     session['coverage'] = {'selected': len(news), 'us': sum(i['region'] == '미국' for i in session['issues']),
                            'analyzed': sum(i['analysis_mode'] == 'ai' for i in session['issues'])}
-    generation = {}
-    headline, points, cover = m.generate_ai_briefing(*(indexes[k] for k in
-                               ('kospi','kosdaq','sp500','dow','nasdaq','ewy','vix','usdkrw','us10y','wti')),
-                               news_items=news, session_context=session, generation_meta=generation)
+    from pipeline.analysis.synthesis import synthesize
+    headline, points, watch, generation = synthesize(indexes,news,darts,now,client,session['session'])
+    cover = ''
     research = build_watchlist(news, history[0].get('research') if history else None)
     return {'cross_source_checks': cross_source, 'market_snapshot': observation, 'timestamp': datetime.now(KST).strftime('%Y-%m-%d %H:%M:%S'), 'headline': headline,
             'edition_title': session['title'], 'daily_session': session, 'generation': generation, 'summary_items': points, 'indexes': indexes,
-            'daily_overview': daily_overview, 'watchpoint': daily_overview['watchpoint'],
+            'daily_overview': daily_overview, 'watchpoint': watch,
             # The selected set is both the on-screen evidence and the DB event
             # record.  Raw collection remains represented by the count.
             'news_items': news, 'events': {'news': news, 'dart': darts,
@@ -211,34 +224,46 @@ def live(store):
     indexes = mark_us_reference(indexes, datetime.now(KST))
     i.require_market_coverage(indexes, minimum=5, required=('kospi', 'kosdaq'))
     observation = snapshot(indexes, observation_history)
-    from pipeline.analysis.newsroom import collect_news, diverse_news, collection_quality
+    from pipeline.analysis.newsroom import collect_news, collection_quality
+    from pipeline.analysis.editorial import ranked_news, ranked_filings, enrich_candidates, evidence_cache, new_events, scoring_events
+    from pipeline.analysis.official import collect_official, official_excerpt, collect_company_filings
     import main as m
     raw_news, source_status = collect_news(datetime.now(KST), m.crawl_naver_news)
     if not raw_news:
         raw_news = i.fetch_naver_news(limit=30)
         source_status.append({'section':'보조 수집', 'status':'ok' if raw_news else 'empty', 'accepted':len(raw_news)})
+    official, statuses = collect_official(datetime.now(KST))
+    raw_news += official; source_status += statuses
+    company, company_status=collect_company_filings(datetime.now(KST))
+    raw_news += company; source_status.append(company_status)
     news = raw_news
     dart_status = {}
     darts = i.fetch_dart_events(limit=50, diagnostics=dart_status)
     cutoff = datetime.now(i.KST)
     start, end = i.observation_window(history, cutoff)
-    news = i.score_news_events(i.filter_unseen_events(news, history, 'news', cutoff))
-    news = i.enrich_news_article_excerpts(diverse_news(news, 8), limit=8)
+    news = i.score_news_events(new_events(i.filter_unseen_events(news, history, 'news', cutoff),history,cutoff))
+    cache = evidence_cache(observation_history,cutoff)
+    def fetch(url, media): return official_excerpt(url) or i.fetch_news_article_excerpt(url,media=media)
+    news = ranked_news(i.score_news_events(enrich_candidates(news,cutoff,fetch,cache)),cutoff,8)
     darts = i.score_dart_events(i.filter_unseen_events(darts, history, 'dart', cutoff))
-    darts = i.enrich_dart_document_excerpts(darts)
-    sectors = i.detect_sector_rotation(news, darts)
-    sentiment = i.build_sentiment(indexes, news, darts, sectors, calibration)
-    points, watchpoint = i.build_llm_points(indexes, sentiment, news, darts)
-    display_news = diverse_news(display_events(news + carry_forward_events(history, 'news', cutoff), limit=20), limit=8)
-    display_darts = display_events(darts + carry_forward_events(history, 'dart', cutoff))
+    darts = i.enrich_dart_document_excerpts(darts,cache=cache)
+    scored_news, scored_darts = scoring_events(news), scoring_events(darts)
+    sectors = i.detect_sector_rotation(scored_news, scored_darts)
+    sentiment = i.build_sentiment(indexes, scored_news, scored_darts, sectors, calibration)
+    from pipeline.analysis.synthesis import synthesize
+    client = i.OpenAI(api_key=i.OPENAI_API_KEY,timeout=30,max_retries=1) if i.OPENAI_API_KEY else None
+    _, points, watchpoint, generation = synthesize(indexes,news,darts,cutoff,client,sentiment=sentiment)
+    display_news = ranked_news(news + [{**x,'event_freshness':'carry'} for x in carry_forward_events(history,'news',cutoff)],cutoff,8)
+    display_darts = ranked_filings(darts + [{**x,'event_freshness':'carry'} for x in carry_forward_events(history,'dart',cutoff)])
+    dart_status.update(selected=len(display_darts), body_count=sum(x.get('content_status')=='filing_verified' for x in display_darts))
     payload = {'market_snapshot': observation, 'timestamp': datetime.now(KST).strftime('%Y-%m-%d %H:%M:%S'),
                'window_start': start.strftime('%Y-%m-%d %H:%M:%S'), 'window_end': end.strftime('%Y-%m-%d %H:%M:%S'),
                'collection_cutoff': end.strftime('%Y-%m-%d %H:%M:%S'), 'market_signals': indexes,
                'events': {'news': display_news, 'dart': display_darts,
                           'news_count': len(display_news), 'dart_count': len(display_darts),
-                          'new_news_count': len(news), 'new_dart_count': len(darts),
+                          'new_news_count': len(news), 'new_dart_count': len(darts), 'scored_news_count':len(scored_news), 'scored_dart_count':len(scored_darts),
                           'collection':collection_quality(raw_news, display_news, source_status), 'dart_collection':dart_status},
-               'sentiment': sentiment, 'key_points': points, 'watchpoint': watchpoint,
+               'sentiment': sentiment, 'generation':generation, 'key_points': points, 'watchpoint': watchpoint,
                'sector_rotation': sectors, 'market_participation': market_participation(indexes),
                'market_trend': short_market_trend(history, indexes), 'calibration': calibration,
                'execution': {'scheduled_target_kst': os.getenv('SCHEDULE_TARGET_KST', '')}}

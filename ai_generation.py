@@ -71,6 +71,7 @@ def create_structured_completion(
     schema: dict,
     system_prompt: str,
     user_prompt: str,
+    usage_metadata: dict | None = None,
 ) -> dict:
     response = client.chat.completions.create(
         model=TEXT_MODEL,
@@ -88,6 +89,12 @@ def create_structured_completion(
             },
         },
     )
+    if usage_metadata is not None:
+        usage = getattr(response, "usage", None)
+        for name in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            count = getattr(usage, name, None)
+            if isinstance(count,int): usage_metadata[name] = usage_metadata.get(name,0)+count
+        usage_metadata["requests"] = usage_metadata.get("requests",0)+1
     message = response.choices[0].message
     refusal = getattr(message, "refusal", None)
     if refusal:

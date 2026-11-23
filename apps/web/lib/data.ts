@@ -1,11 +1,11 @@
 export type Kind = 'live' | 'daily' | 'weekly';
 export const labels: Record<Kind, string> = { live: '장중 브리핑', daily: '데일리 리서치', weekly: '주간 전략' };
-export type Event = { title: string; image_url?: string; url?: string; link?: string; source?: string; press?: string; published_at?: string; time?: string; why_it_matters?: string; corp_name?: string; impact_score?: number; scope?: string; content_status?: string; research_insight?: {impact: string; fact: string; interpretation: string; watchpoint: string; basis: string} };
+export type Event = { title: string; image_url?: string; url?: string; link?: string; source?: string; press?: string; published_at?: string; time?: string; why_it_matters?: string; corp_name?: string; impact_score?: number; importance?: number; event_freshness?: 'new'|'carry'; official_source?: boolean; body_reused?: boolean; scope?: string; content_status?: string; research_insight?: {impact: string; fact: string; interpretation: string; watchpoint: string; basis: string} };
 export type Market = { price: string; change: string; as_of?: string; market_status?: string; source?: string; source_timestamp?: string; collected_at?: string; price_basis?: string; source_warning?:string; received_source_timestamp?:string };
 export type DailyIssue = {id: string; title: string; url: string; image_url?: string; source: string; published_at: string; region: string; content_status: string; fact: string; korea_impact: string; next_check: string; invalidation: string; analysis_mode: string; analysis_note: string; observations: (Market & {ticker: string})[]};
 type Stock = { catalyst?: string; name: string; ticker: string; sector: string; status: string; reason: string; risk: string; invalidation: string; basis: string; quote: { price: number; as_of: string }; evidence: Event[] };
 export type Payload = {
-  generation?: {mode: string; reason: string};
+  generation?: {mode: string; reason: string; model?:string; fact_count?:number; errors?:string[]; usage?:{total_tokens?:number}};
   cross_source_checks?: Record<string, {status: string; reason: string; deviation_pct?: number; secondary_at?: string}>;
   daily_session?: {session: string; title: string; facts: string[]; upside: string; downside: string; limits: string; review: string[]; morning_report_id?: string; issues?: DailyIssue[]; coverage?: {selected:number;us:number;analyzed:number}};
   evidence_assessment?: {status: string; guidance: string; total: number; verified: number};
@@ -13,7 +13,7 @@ export type Payload = {
   daily_overview?: { label: string; interpretation: string; watchpoint: string; korea_session_label: string; data_note: string };
   window_start?: string; collection_cutoff?: string; edition_title?: string; cover_image?: string;
   indexes?: Record<string, Market>; market_signals?: Record<string, Market>;
-  news_items?: Event[]; events?: { news?: Event[]; dart?: Event[]; news_count?: number; dart_count?: number; dart_collection?:{status:string}; collection?:{candidate_count:number;distinct_events:number;selected:number;body_count:number} };
+  news_items?: Event[]; events?: { news?: Event[]; dart?: Event[]; news_count?: number; dart_count?: number; dart_collection?:{status:string; selected?:number; body_count?:number; total_pages?:number; pages_read?:number}; collection?:{candidate_count:number;distinct_events:number;selected:number;body_count:number;official_count?:number;new_count?:number;carry_count?:number;reused_body_count?:number;sources?:{section:string;status:string;accepted:number}[]} };
   sentiment?: { score: number; label: string; interpretation?: string; data_completeness?: number; normalized_components?: Record<string,number>; weights?: Record<string,number>; score_breakdown?: Record<string,number>; model_version?: string };
   market_participation?: { up: number; down: number; flat: number; state: string; basis: string; limitation: string };
   market_trend?: { at: string; kospi?: string | number; kosdaq?: string | number; temperature?: number }[];

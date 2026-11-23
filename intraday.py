@@ -386,7 +386,10 @@ def filter_unseen_events(
                 seen.add(str(event_id))
             if category == "dart":
                 dedupe_key = str(event.get("dedupe_key") or dart_event_dedupe_key(event))
-                if dedupe_key:
+                # A company may publish another distinct filing of the same
+                # type on a later day. Only semantic-dedup within one date.
+                prior = parse_event_dt(event.get('published_at',''), now)
+                if dedupe_key and (prior is None or prior[0].date() == now.date()):
                     seen.add(dedupe_key)
 
     unique = []
@@ -590,7 +593,7 @@ def fetch_dart_document_excerpt(rcept_no: str, limit: int = 1600) -> str:
     return text[:limit] if len(text) >= 80 else ""
 
 
-def enrich_dart_document_excerpts(events: List[dict], limit: int = 5) -> List[dict]:
+def enrich_dart_document_excerpts(events: List[dict], limit: int = 5, cache=None) -> List[dict]:
     """Attach verified filing text to the material DART events shown to users."""
     ranked = sorted(events, key=lambda item: abs(float(item.get("impact_score", 0) or 0)), reverse=True)
     selected = {str(item.get("event_id") or "") for item in ranked[:limit]}
@@ -598,7 +601,13 @@ def enrich_dart_document_excerpts(events: List[dict], limit: int = 5) -> List[di
     for event in events:
         item = dict(event)
         if str(item.get("event_id") or "") in selected:
-            excerpt = fetch_dart_document_excerpt(str(item.get("event_id") or ""))
+            from pipeline.analysis.filings import fetch_original
+            cached=(cache or {}).get(item.get('url'),{})
+            excerpt=cached.get('article_excerpt')
+            if excerpt:
+                item['body_reused']=True
+            else:
+                excerpt = fetch_original(str(item.get('event_id') or ''), DART_API_KEY) or fetch_dart_document_excerpt(str(item.get("event_id") or ""))
             if excerpt:
                 item["article_excerpt"] = excerpt
                 item["content_status"] = "filing_verified"
@@ -644,7 +653,7 @@ def fetch_dart_events(limit: int = 30, diagnostics=None, lookback_days: int = 0)
     items = list(payload.get("list", []))
     total_pages = int(payload.get('total_page') or 1)
     pages_read, partial = 1, False
-    for page in range(2, min(total_pages, 3) + 1):
+    for page in range(2, min(total_pages, 12) + 1):
         try:
             response = requests.get('https://opendart.fss.or.kr/api/list.json', params={
                 'crtfc_key': DART_API_KEY, 'bgn_de': start_date, 'end_de': target_date,
@@ -666,7 +675,7 @@ def fetch_dart_events(limit: int = 30, diagnostics=None, lookback_days: int = 0)
                            start_date=start_date, end_date=target_date)
     events: List[dict] = []
     seen_keys = set()
-    for item in items:
+    for item in sorted(items,key=lambda x:(x.get("rcept_dt",""),x.get("rcept_no","")),reverse=True):
         rcept_no = item.get("rcept_no", "")
         title = item.get("report_nm", "")
         if not is_material_dart_event(title):
@@ -680,19 +689,22 @@ def fetch_dart_events(limit: int = 30, diagnostics=None, lookback_days: int = 0)
             "url": url,
         }
         event["dedupe_key"] = dart_event_dedupe_key(event)
-        if not event["dedupe_key"] or event["dedupe_key"] in seen_keys:
+        key=(event["published_at"],event["dedupe_key"])
+        if not event["dedupe_key"] or key in seen_keys:
             continue
-        seen_keys.add(event["dedupe_key"])
+        seen_keys.add(key)
         events.append(event)
-        if len(events) >= limit:
-            break
-
-    return events
+    # Rank material filings across ALL retrieved pages, not the first page only.
+    def priority(item):
+        title=item.get('title','')
+        severe=any(word in title for word in ('상장폐지','횡령','파산','회생','유상증자','전환사채','공급계약','영업실적','감사의견'))
+        return (severe, item.get('published_at',''), item.get('event_id',''))
+    return sorted(events,key=priority,reverse=True)[:limit]
 
 
 def score_news_events(events: List[dict]) -> List[dict]:
     positive = {
-        "실적": 2,
+        "실적": 0,
         "최대": 1,
         "수주": 3,
         "흑자": 2,

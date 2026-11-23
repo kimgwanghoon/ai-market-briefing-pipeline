@@ -7,3 +7,5 @@ beautifulsoup4==4.15.0
 multitasking==0.0.11
 yfinance==0.2.54
 exchange-calendars==4.13.3
+
+defusedxml==0.7.1

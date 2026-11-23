@@ -68,7 +68,8 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           SITE_URL: ${{ vars.SITE_URL || 'https://ai-market-research-desk.vercel.app' }}
-          OPENAI_TEXT_MODEL: gpt-4o-mini-2024-07-18
+          OPENAI_TEXT_MODEL: ${{ vars.OPENAI_TEXT_MODEL || 'gpt-4o-mini-2024-07-18' }}
+          SEC_USER_AGENT: ${{ vars.SEC_USER_AGENT }}
         run: python main.py
 
       - name: Save legacy JSON publish artifact
