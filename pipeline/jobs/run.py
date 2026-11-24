@@ -90,7 +90,8 @@ def target_time(kind, now):
             return now.replace(minute=0, second=0, microsecond=0)
         return now.replace(second=0, microsecond=0)
     if kind == 'weekly':
-        return (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+        from pipeline.analysis.weekly_close import completed_week
+        return datetime.combine(completed_week(now), datetime.min.time(), KST)
     from pipeline.analysis.calendar import scheduled_slot
     return scheduled_slot(now) or now.replace(second=0, microsecond=0)
 
@@ -180,7 +181,9 @@ def daily(store):
     headline, points, watch, generation = synthesize(indexes,news,darts,now,client,session['session'])
     cover = ''
     research = build_watchlist(news, history[0].get('research') if history else None)
-    return {'cross_source_checks': cross_source, 'market_snapshot': observation, 'timestamp': datetime.now(KST).strftime('%Y-%m-%d %H:%M:%S'), 'headline': headline,
+    from pipeline.analysis.market_context import collect_context
+    context = collect_context(datetime.now(KST), m.get_index_data)
+    return {**context, 'cross_source_checks': cross_source, 'market_snapshot': observation, 'timestamp': datetime.now(KST).strftime('%Y-%m-%d %H:%M:%S'), 'headline': headline,
             'edition_title': session['title'], 'daily_session': session, 'generation': generation, 'summary_items': points, 'indexes': indexes,
             'daily_overview': daily_overview, 'watchpoint': watch,
             # The selected set is both the on-screen evidence and the DB event
@@ -256,7 +259,9 @@ def live(store):
     display_news = ranked_news(news + [{**x,'event_freshness':'carry'} for x in carry_forward_events(history,'news',cutoff)],cutoff,8)
     display_darts = ranked_filings(darts + [{**x,'event_freshness':'carry'} for x in carry_forward_events(history,'dart',cutoff)])
     dart_status.update(selected=len(display_darts), body_count=sum(x.get('content_status')=='filing_verified' for x in display_darts))
-    payload = {'market_snapshot': observation, 'timestamp': datetime.now(KST).strftime('%Y-%m-%d %H:%M:%S'),
+    from pipeline.analysis.market_context import collect_context
+    market_context = collect_context(datetime.now(KST), m.get_index_data)
+    payload = {**market_context, 'market_snapshot': observation, 'timestamp': datetime.now(KST).strftime('%Y-%m-%d %H:%M:%S'),
                'window_start': start.strftime('%Y-%m-%d %H:%M:%S'), 'window_end': end.strftime('%Y-%m-%d %H:%M:%S'),
                'collection_cutoff': end.strftime('%Y-%m-%d %H:%M:%S'), 'market_signals': indexes,
                'events': {'news': display_news, 'dart': display_darts,
@@ -272,21 +277,45 @@ def live(store):
     payload['comparison'] = i.build_score_comparison(payload, comparable)
     from pipeline.analysis.direction import evaluate_history
     payload['reliability'] = evaluate_history(history)
+    from pipeline.analysis.direction import prospective_record, prospective_results
+    payload['direction_benchmark'] = prospective_record(payload)
+    payload['benchmark_results'] = prospective_results(history, payload)
     return payload
 
 
 def weekly(store):
     import weekly_report as w
-    snapshots = sorted(store.history('live', limit=1000, since=datetime.now(KST) - timedelta(days=7)), key=lambda p: p['timestamp'])
+    from pipeline.analysis.weekly_close import completed_week, close_metrics, sample_refs, foreign_close_metrics
+    now = datetime.now(KST)
+    monday = completed_week(now)
+    start = datetime.combine(monday, datetime.min.time(), KST)
+    end = start + timedelta(days=7)
+    history = store.history('live', limit=200, since=start-timedelta(days=7))
+    snapshots = sorted((p for p in history if start <= w.parse_snapshot_dt(p) < end), key=w.parse_snapshot_dt)
     summary = w.build_week_summary(snapshots)
+    metrics,timeline,expected = close_metrics(history + store.history('daily',limit=40,since=start-timedelta(days=7)),monday)
+    temp = {p['day']:p['score_avg'] for p in summary['daily_points']}
+    for point in timeline:
+        point['sentiment'] = temp.get(point['day'])
+    summary['market_performance'] = metrics + (foreign_close_metrics(monday) if snapshots else [])
+    summary['weekly_timeline'] = timeline
+    summary['weekly_takeaway'] = w.build_week_takeaway(summary,metrics) if snapshots else summary['weekly_takeaway']
     days = summary.get('trading_days', 0)
-    if days < 4:
+    if not expected or days < expected or any(m['change_pct'] is None for m in metrics):
         summary['next_week_outlook'] = {'bias': '데이터 축적 중', 'expected_range': '산출 보류',
-            'confidence': '자료 부족', 'rationale': [f'관측 {days}일, {len(snapshots)}건'],
+            'confidence': '자료 부족', 'rationale': [f'관측 {days}/{expected}거래일, {len(snapshots)}건 · 종가 검증 필요'],
             'upside_conditions': [], 'downside_conditions': []}
-    return {'generated_at': datetime.now(KST).strftime('%Y-%m-%d %H:%M:%S'),
-            'title': f"주간 전략 · {summary.get('period_start', '-')} ~ {summary.get('period_end', '-')}",
-            'summary': summary, 'source_samples': snapshots,
+    evidence = []
+    for report in snapshots:
+        evidence.extend(report.get('events',{}).get('news',[]))
+        evidence.extend(report.get('events',{}).get('dart',[]))
+    from pipeline.analysis.research import evidence_counts
+    quality, assessment = evidence_counts([evidence])
+    return {'generated_at': now.strftime('%Y-%m-%d %H:%M:%S'),
+            'title': f"주간 전략 · {monday} ~ {monday+timedelta(days=4)}",
+            'summary': {k:v for k,v in summary.items() if k not in ('daily_points','market_performance','weekly_timeline','weekly_highlights','risk_events','opportunity_events','next_week_outlook')},
+            'source_samples': sample_refs(snapshots), 'weekly_basis':'close-to-close-v1',
+            'evidence_quality':quality,'evidence_assessment':assessment,
             **{k: summary.get(k, []) for k in ('daily_points','market_performance','weekly_timeline','weekly_highlights','risk_events','opportunity_events')},
             'weekly_takeaway': summary.get('weekly_takeaway', ''),
             'next_week_outlook': summary['next_week_outlook']}

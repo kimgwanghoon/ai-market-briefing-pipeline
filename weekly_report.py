@@ -185,6 +185,8 @@ def build_ranked_events(snapshots: List[dict]) -> dict:
                     "impact_text": f"{impact:+g}" if impact else "0",
                     "event_type": event_type,
                     "research_insight": event.get("research_insight"),
+                    "content_status": event.get("content_status"),
+                    "published_at": event.get("published_at") or event.get("time"),
                 }
 
     from pipeline.analysis.newsroom import cluster_news

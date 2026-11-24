@@ -10,7 +10,7 @@ export default async function Section({ params, searchParams }: { params: Promis
   const raw = await searchParams;
   const query: Query = Object.fromEntries(Object.entries(raw).filter(([,v]) => typeof v === 'string'));
   const archive = section === 'archive';
-  const result = await getBriefings({...query, kind: archive ? query.kind : section}, archive ? 12 : 1);
+  const result = await getBriefings({...query, kind: archive ? query.kind : section}, archive ? 12 : 1, archive);
   const current = !archive ? result.rows[0] : undefined;
   const [prior, peer] = current ? await Promise.all([
     getBriefings({kind:section, before:current.generated_at},1),

@@ -111,6 +111,8 @@ jobs:
 
       - name: Generate intraday snapshot
         env:
+          KIS_APP_KEY: ${{ secrets.KIS_APP_KEY }}
+          KIS_APP_SECRET: ${{ secrets.KIS_APP_SECRET }}
           AI_API_KEY: ${{ secrets.AI_API_KEY }}
           DART_API_KEY: ${{ secrets.DART_API_KEY }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}

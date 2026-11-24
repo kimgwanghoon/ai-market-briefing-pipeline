@@ -9,6 +9,11 @@ export type Payload = {
   cross_source_checks?: Record<string, {status: string; reason: string; deviation_pct?: number; secondary_at?: string}>;
   daily_session?: {session: string; title: string; facts: string[]; upside: string; downside: string; limits: string; review: string[]; morning_report_id?: string; issues?: DailyIssue[]; coverage?: {selected:number;us:number;analyzed:number}};
   evidence_assessment?: {status: string; guidance: string; total: number; verified: number};
+  weekly_basis?: string;
+  sector_prices?: {rows:{ticker:string;name:string;price:string;change_pct:number;at:string;status:string;source:string}[];requested:number;basis:string;industry_indexes?:{status:string;basis:string;rows:{ticker:string;name:string;price:string;change_pct:number;at:string;status:string;source:string}[]}};
+  investor_flows?: {status:string;basis:string;rows:{market:string;date:string;foreign:number;individual:number;institution:number}[]};
+  economic_calendar?: {status:string;basis:string;rows:{title:string;at:string;precision:string;source:string;url:string}[]};
+  benchmark_results?: {basis:string;horizons:Record<string,{evaluated:number;missing:number;pending:number;hit_rate:number|null;neutral_rate:number|null}>};
   headline?: string; summary_items?: string[]; key_points?: string[]; watchpoint?: string;
   daily_overview?: { label: string; interpretation: string; watchpoint: string; korea_session_label: string; data_note: string };
   window_start?: string; collection_cutoff?: string; edition_title?: string; cover_image?: string;
@@ -24,8 +29,8 @@ export type Payload = {
   research?: { screening?: {universe:number; evidence:number; quote_requested:number; qualified:number}; method: string; empty_reason: string; sectors: { name: string; stance: string; basis: string; evidence: Event[] }[]; stocks: Stock[] };
   summary?: { count: number; trading_days: number; top_watchpoint?: string; score_avg?: number; weekly_takeaway?: string };
   daily_points?: { day: string; score_avg: number; count: number }[];
-  market_performance?: { label: string; start: string; end: string; change_text: string }[];
-  weekly_timeline?: { day: string; sentiment: number; kospi_return?: number | null; kosdaq_return?: number | null }[];
+  market_performance?: { label: string; start: string; end: string; change_text: string; start_date?:string;end_date?:string;source?:string }[];
+  weekly_timeline?: { day: string; sentiment: number | null; kospi_return?: number | null; kosdaq_return?: number | null }[];
   weekly_highlights?: Event[];
   weekly_takeaway?: string;
   source_samples?: { timestamp?: string; generated_at?: string; sentiment?: { score?: number }; market_signals?: { kospi?: { price?: string | number }; kosdaq?: { price?: string | number } } }[];
@@ -53,7 +58,7 @@ export function dateValue(value?: string) {
 }
 export function safeUrl(value?: string) { return value && /^https?:\/\//i.test(value) ? value : undefined; }
 
-export async function getBriefings(query: Query = {}, size = 12): Promise<Result> {
+export async function getBriefings(query: Query = {}, size = 12, compact = false): Promise<Result> {
   if (query.id && !/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(query.id))
     return { rows: [], state: 'ready', hasMore: false };
   const url = process.env.SUPABASE_URL, key = process.env.SUPABASE_PUBLISHABLE_KEY;
@@ -65,7 +70,7 @@ export async function getBriefings(query: Query = {}, size = 12): Promise<Result
       const claims = JSON.parse(Buffer.from(key.split('.')[1], 'base64url').toString());
       if (claims.role !== 'anon') throw new Error('Expected anon key');
     }
-    const params = new URLSearchParams({ select: 'id,kind,title,generated_at,observation_end,payload',
+    const params = new URLSearchParams({ select: compact ? 'id,kind,title,generated_at,observation_end,headline:payload->>headline,key_points:payload->key_points,summary_items:payload->summary_items,watchpoint:payload->>watchpoint' : 'id,kind,title,generated_at,observation_end,payload',
       published: 'eq.true', order: 'generated_at.desc', limit: String(size + 1) });
     if (query.kind && query.kind in labels) params.set('kind', `eq.${query.kind}`);
     if (query.before && Number.isFinite(Date.parse(query.before))) params.append('generated_at', `lt.${new Date(query.before).toISOString()}`);
@@ -84,8 +89,8 @@ export async function getBriefings(query: Query = {}, size = 12): Promise<Result
       headers, cache: 'no-store', signal: AbortSignal.timeout(10000),
     });
     if (!response.ok) throw new Error('Read failed');
-    const rows: Briefing[] = await response.json();
+    const rows: (Briefing & Payload)[] = await response.json();
     if (!Array.isArray(rows)) throw new Error('Invalid response');
-    return { rows: rows.slice(0, size), state: 'ready', hasMore: rows.length > size };
+    return { rows: rows.slice(0, size).map(row => ({...row,payload: row.payload || {headline:row.headline,key_points:row.key_points,summary_items:row.summary_items,watchpoint:row.watchpoint}})), state: 'ready', hasMore: rows.length > size };
   } catch { return { rows: [], state: 'error', hasMore: false }; }
 }

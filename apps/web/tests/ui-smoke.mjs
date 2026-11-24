@@ -15,6 +15,10 @@ const rows=['daily','live','weekly'].map((kind,i)=>({id:id.replace(/^1/,String(i
  next_week_outlook:{bias:'데이터 축적 중',confidence:'자료 부족',rationale:['관측 자료를 축적 중입니다.'],upside_conditions:[],downside_conditions:[]}}}));
 rows[1].payload.sentiment={score:51.7,label:'중립',normalized_components:{market:1,news:0,dart:-1,sector:0},weights:{market:.35,news:.2,dart:.25,sector:.2}};
 rows[1].payload.reliability={evaluated:13,hit_rate:'53.8%',false_alarm_rate:'23.1%',status:'검증 표본 부족'};
+rows[1].payload.sector_prices={rows:[{ticker:'XLK',name:'미국 기술 ETF',price:'100',change_pct:1.25,at:'2026-11-20T06:00:00+09:00',status:'최근 종가',source:'fixture'}],requested:1,basis:'실제 ETF 가격'};
+rows[1].payload.benchmark_results={basis:'발행 당시 저장된 기준선',horizons:{120:{evaluated:1,missing:0,pending:0,hit_rate:100,neutral_rate:0}}};
+rows[2].payload.weekly_basis='close-to-close-v1';
+rows[2].payload.weekly_timeline=[{day:'11-19',sentiment:40,kospi_return:0,kosdaq_return:0},{day:'11-20',sentiment:50,kospi_return:1,kosdaq_return:-1}];
 rows[0].payload.daily_session={session:'morning',title:'미국장 결과와 국내장 준비',facts:['NASDAQ -0.50% · 테스트 관측값'],upside:'국내 개장 후 방향 확인',downside:'하락과 환율 상승 동반 여부 확인',review:[],limits:'조건부 시나리오이며 상승 확률이 아닙니다.'};
 rows[0].payload.evidence_assessment={status:'근거 부족',total:1,verified:0,guidance:'원문 근거가 없어 판단 보류'};
 rows[0].payload.daily_session.issues=[{id:'issue-1',title:event.title,url:event.link,image_url:event.image_url,source:'테스트 출처',published_at:'2026-10-21 07:00',region:'미국',content_status:'article_verified',fact:'검증용 공급 계획 발표입니다.',korea_impact:'실제 주문 증가 시 국내 공급망 수요를 확인합니다.',next_check:'후속 실적의 주문 규모를 확인합니다.',invalidation:'주문 지연 시 재검토합니다.',analysis_note:'AI 요약 · 인용문·숫자 검증 통과',analysis_mode:'ai',observations:[{ticker:'NVDA',price:'100',change:'+1%',market_status:'최근 종가',as_of:'10-21 05:00 KST'}]}];
@@ -29,6 +33,7 @@ const server=createServer((req,res)=>{const url=new URL(req.url,'http://localhos
  for(const value of url.searchParams.getAll('generated_at'))if(value.startsWith('lt.'))data=data.filter(r=>Date.parse(r.generated_at)<Date.parse(value.slice(3)));
  if(url.searchParams.get('search_text')?.includes('없는검색어'))data=[];
  data=data.slice(Number(url.searchParams.get('offset')||0),Number(url.searchParams.get('offset')||0)+Number(url.searchParams.get('limit')||12));
+ if(!url.searchParams.get('select')?.endsWith(',payload'))data=data.map(({payload,...r})=>({...r,headline:payload.headline,key_points:payload.key_points,summary_items:payload.summary_items,watchpoint:payload.watchpoint}));
  res.setHeader('Content-Type','application/json');res.end(JSON.stringify(data));});
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 console.log('Fixture server listening');
@@ -80,6 +85,9 @@ try{
    assert.ok(await page.locator('details[open]').count());
    await page.goto('http://127.0.0.1:3219/live');
    await page.getByRole('heading',{name:'한눈에 보는 장중 브리핑'}).waitFor();
+   await page.getByRole('heading',{name:'업종 대표 ETF 등락률'}).waitFor();
+   await page.getByText('발행 후 방향성 검증',{exact:true}).click();
+   await page.getByText('발행 당시 저장된 기준선').waitFor();
    await page.getByText('시장 판단의 상세 설명',{exact:true}).click();
    await page.getByRole('heading',{name:'왜 이렇게 판단했나요?'}).waitFor();
    await page.getByText('분석 근거·전회 변화·데이터 기준 자세히 보기').click();

@@ -4,7 +4,7 @@ import { Empty, ReportList } from '@/components/Desk';
 import Refresh from '@/components/Refresh';
 export const dynamic = 'force-dynamic';
 export default async function Home() {
-  const [live,daily,weekly] = await Promise.all(['live','daily','weekly'].map(kind => getBriefings({kind},1)));
+  const [live,daily,weekly] = await Promise.all(['live','daily','weekly'].map(kind => getBriefings({kind},1,true)));
   const rows = [live,daily,weekly].flatMap(r => r.rows).sort((a,b) => b.generated_at.localeCompare(a.generated_at));
   const current = rows[0];
   const summary = current?.payload.key_points || current?.payload.summary_items?.filter(s=>!s.startsWith('[')) || [];

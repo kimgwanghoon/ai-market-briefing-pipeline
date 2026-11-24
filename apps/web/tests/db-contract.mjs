@@ -37,6 +37,7 @@ await db.exec(await readFile(new URL('../../../supabase/migrations/2026102001262
 assert.equal((await db.query('select * from published_briefings')).rows.length,0,'Unpublished originals not copied');
 await db.exec(`update briefings set published=true,payload='{"headline":"public","article_excerpt":"private body","events":{"news":[{"title":"public title","article_excerpt":"raw body","research_insight":{"fact":"short reader fact"}}]}}'::jsonb`);
 await db.exec(await readFile(new URL('../../../supabase/migrations/20261020012851_restrict_briefing_sources.sql',import.meta.url),'utf8'));
+await db.exec(await readFile(new URL("../../../supabase/migrations/20261124010000_market_context_projection.sql",import.meta.url),"utf8"));
 for (const role of ['anon','authenticated']) {
  await db.exec('set role '+role);
  const published=(await db.query('select * from published_briefings')).rows;

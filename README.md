@@ -84,3 +84,11 @@ DB 계약 테스트는 로컬 임시 PGlite를 사용하며 운영 DB에 테스�
 시장 온도 v3는 현재 국내 지수와 가용 뉴스·공시·업종 근거의 상태 지표입니다. 방향성은 별도 30/60/120분·마감 검증을 통해 확인하며, 모델은 아직 미채택입니다. [검증 결과](docs/STAGE12_VALIDATION.md).
 
 3·4단계: 공식 뉴스 및 공시 원문, 중요도와 최신성 기반 선정, AI 근거 선택 검증. [검증 결과](docs/STAGE34_VALIDATION.md). 선택 설정 `SEC_USER_AGENT`에는 SEC가 요구하는 연락 이메일이 포함된 클라이언트 이름을, `OPENAI_TEXT_MODEL`에는 비교할 모델명을 GitHub repository variable로 지정합니다.
+
+### Market context and weekly aggregation (stage 5–6)
+
+Live and daily reports retain timestamp-validated sector representative ETF prices (not sector indices) and official BLS and Federal Reserve release/meeting schedules. Optional repository secrets `KIS_APP_KEY` and `KIS_APP_SECRET` enable the Korea Investment market-information API for actual domestic sector indexes and latest completed-session investor net purchase quantities. No order endpoints are used. Missing or stale data is omitted; the additional observations do not affect market temperature. Check API data redistribution terms before enabling the keys.
+
+New live reports freeze a simple momentum benchmark at generation time and score it only against later actual observations at 120 minutes and the close (±5 minutes). This is a research baseline, not a forecast or investment recommendation.
+
+Weekly reports use the last completed Monday–Friday week, compare verified Korean and US closes with the prior week's last close, and preserve source IDs and compact observation references instead of copying full reports. Missing closes remain N/A. Existing weekly reports retain their original calculation. The internal Saturday schedule is unchanged.

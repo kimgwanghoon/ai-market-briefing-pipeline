@@ -189,26 +189,32 @@ def enrich_events(payload):
         for item in items:
             item['scope'] = classify_event(item)
             item['research_insight'] = event_insight(item)
+    if payload.get('weekly_basis') and 'evidence_quality' in payload:
+        return payload
+    payload['evidence_quality'], payload['evidence_assessment'] = evidence_counts(sources)
+    return payload
+
+
+def evidence_counts(sources):
     groups = {'article_verified': 0, 'filing_verified': 0, 'listing_summary': 0, 'title_only': 0}
-    seen = set()
+    priority = {'title_only':0,'listing_summary':1,'article_verified':2,'filing_verified':2}
+    seen = {}
     for items in sources:
         for item in items:
             identity = (item.get('url') or item.get('link') or item.get('event_id') or item.get('title'), item.get('source') == 'DART')
-            if identity in seen:
+            if not identity[0]:
                 continue
-            seen.add(identity)
-            status = item.get('content_status', '')
-            if status == 'article_verified': groups['article_verified'] += 1
-            elif status == 'filing_verified': groups['filing_verified'] += 1
-            elif status == 'listing_summary': groups['listing_summary'] += 1
-            else: groups['title_only'] += 1
-    payload['evidence_quality'] = groups
+            status = item.get('content_status','')
+            status = status if status in groups else 'title_only'
+            if identity not in seen or priority[status] > priority[seen[identity]]:
+                seen[identity] = status
+    for status in seen.values():
+        groups[status] += 1
     total = sum(groups.values())
     verified = groups['article_verified'] + groups['filing_verified']
-    payload['evidence_assessment'] = {
+    return groups, {
         'total': total, 'verified': verified,
         'status': '근거 부족' if not total or verified == 0 else '부분 확인' if verified < total else '본문 확보',
         'guidance': ('본문 근거가 없어 뉴스 기반 원인·전망 판단을 보류합니다.' if not verified else
                      f'{total}건 중 {verified}건의 본문을 확보했습니다. 본문 확보는 사실의 독립 검증이나 예측 정확도를 뜻하지 않습니다.'),
     }
-    return payload
