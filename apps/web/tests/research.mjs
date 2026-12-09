@@ -19,3 +19,14 @@ assert.deepEqual(conflicts(a,b),[]);
 assert.equal(dateValue('2026-09-22 00:30:00'), '2026-09-22');
 assert.equal(dateValue('not a date'), '');
 console.log('Research: score reconstruction, incompatible history, age and EWY conflict checks passed');
+
+const {liveStatus,quoteDelay}=await import('../lib/freshness.ts');
+const schedule={from:'2026-12-08',through:'2026-12-10',slots:['2026-12-09T09:30:00+09:00','2026-12-09T11:30:00+09:00']};
+const prior='2026-12-08T15:30:00+09:00';
+const at=s=>Date.parse('2026-12-09T'+s+':00+09:00');
+assert.match(liveStatus(at('09:20'),prior,schedule).message,/직전 거래일/);
+assert.match(liveStatus(at('09:32'),prior,schedule).message,/발행 대기/);
+assert.equal(liveStatus(at('10:16'),prior,schedule).warning,true);
+assert.equal(liveStatus(at('10:16'),'2026-12-09T09:30:30+09:00',schedule).warning,false);
+assert.match(quoteDelay('usdkrw','2026-12-08T14:59:45+09:00',prior),/30분/);
+assert.equal(quoteDelay('nasdaq','2026-12-08T06:00:00+09:00',prior),'');

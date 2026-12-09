@@ -7,8 +7,9 @@ from math import isfinite
 from zoneinfo import ZoneInfo
 
 import requests
-from pipeline.analysis.calendar import KST, latest_completed_session, session_bounds, valid_live_quote
+from pipeline.analysis.calendar import KST, latest_completed_session, session_bounds, valid_live_quote, live_schedule
 from pipeline.analysis.research import source_time
+from pipeline.analysis.source_status import failure_code
 
 ET = ZoneInfo('America/New_York')
 ETFS = {'091160.KS': '반도체 ETF', '091170.KS': '은행 ETF',
@@ -172,22 +173,68 @@ def parse_fomc(html,now):
     return rows
 
 
+def parse_bls_month(html, now, year, month, url):
+    from bs4 import BeautifulSoup
+    cal = BeautifulSoup(html, 'html.parser').select_one('table.release-calendar')
+    cells = cal.select('td[id^="d"]:not(.other-month)') if cal else []
+    if not cells:
+        raise ValueError('BLS calendar table missing')
+    rows = []
+    for cell in cells:
+        ident = cell.get('id', '')
+        if not re.fullmatch(r'd[0-9]{4}', ident) or int(ident[1:3]) != month:
+            continue
+        for release in cell.select('p'):
+            title = release.find('strong')
+            name = title.get_text(' ',strip=True) if title else ''
+            if not re.match(r'Consumer Price Index|Producer Price Index|Employment Situation|Job Openings|Employment Cost Index',name,re.I):
+                continue
+            clock = re.search(r'\b(\d{1,2}:\d{2}\s*[AP]M)\b',release.get_text(' ',strip=True),re.I)
+            if not clock:
+                continue
+            stamp = datetime.strptime(f'{year}-{month:02d}-{ident[3:]} {clock[1]}','%Y-%m-%d %I:%M %p').replace(tzinfo=ET).astimezone(KST)
+            if now <= stamp <= now + timedelta(days=14):
+                rows.append({'title':name,'at':stamp.isoformat(),'precision':'time','source':'미국 노동통계국','url':url})
+    return rows
+
+
 def economic_calendar(now, session=None):
     http = session or requests
-    rows,statuses=[],[]
-    for name,url,parser in [
-        ('BLS','https://www.bls.gov/schedule/news_release/bls.ics',parse_bls),
-        ('FOMC','https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm',parse_fomc)]:
-        try:
-            r=http.get(url,timeout=12,headers={'User-Agent':'Market Research Desk calendar reader'})
-            r.raise_for_status()
-            if len(r.content)>1000000 or (name=='BLS' and 'BEGIN:VCALENDAR' not in r.text) or (name=='FOMC' and 'fomc-meeting__month' not in r.text):
-                raise ValueError('invalid calendar')
-            rows.extend(parser(r.text,now))
-            statuses.append(name+' 확인')
-        except Exception:
-            statuses.append(name+' 조회 실패')
-    return {'status':'ok' if all('확인' in s for s in statuses) else 'partial',
+    rows,statuses,diagnostics=[],[],{}
+    def get(url):
+        r=http.get(url,timeout=12,headers={'User-Agent':'Market Research Desk calendar reader'})
+        r.raise_for_status()
+        if len(r.content)>1_000_000:
+            raise ValueError('calendar too large')
+        return r.text
+    try:
+        body=get('https://www.bls.gov/schedule/news_release/bls.ics')
+        if 'BEGIN:VCALENDAR' not in body or 'BEGIN:VEVENT' not in body:
+            raise ValueError('invalid ICS')
+        rows.extend(parse_bls(body,now))
+        statuses.append('BLS 확인')
+    except Exception as exc:
+        diagnostics['bls_ics']=failure_code(exc)
+        months=sorted({(dt.year,dt.month) for dt in (now.astimezone(ET),(now+timedelta(days=14)).astimezone(ET))})
+        errors=0
+        for year,month in months:
+            url=f'https://www.bls.gov/schedule/{year}/{month:02d}_sched.htm'
+            try:
+                rows.extend(parse_bls_month(get(url),now,year,month,url))
+            except Exception as exc:
+                diagnostics[f'bls_{year}_{month:02d}']=failure_code(exc)
+                errors+=1
+        statuses.append('BLS 공식 월간표 확인' if not errors else 'BLS 일부 조회 실패' if errors<len(months) else 'BLS 조회 실패')
+    try:
+        body=get('https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm')
+        if 'fomc-meeting__month' not in body:
+            raise ValueError('invalid FOMC calendar')
+        rows.extend(parse_fomc(body,now))
+        statuses.append('FOMC 확인')
+    except Exception as exc:
+        diagnostics['fomc']=failure_code(exc)
+        statuses.append('FOMC 조회 실패')
+    return {'status':'partial' if any('실패' in status for status in statuses) else 'ok','diagnostics':diagnostics,
             'rows':sorted(rows,key=lambda r:r['at']),'basis':' · '.join(statuses)+' · 향후 14일 · 날짜만 제공된 일정은 미국 동부 날짜'}
 
 
@@ -195,4 +242,4 @@ def collect_context(now, loader):
     industries={'status':'unconfigured','rows':[],'basis':'한국투자증권 API 키 미설정'}
     flows=investor_flows(now,industries=industries)
     return {'sector_prices':{**sector_prices(now,loader),'industry_indexes':industries},'investor_flows':flows,
-            'economic_calendar':economic_calendar(now)}
+            'economic_calendar':{**economic_calendar(now),'live_schedule':live_schedule(now)}}

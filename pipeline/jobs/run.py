@@ -126,7 +126,7 @@ def daily(store):
             indexes[key] = {**indexes[key], 'market_status': daily_overview['korea_session_label']}
     observation = snapshot(indexes, observation_history)
     from pipeline.analysis.newsroom import collect_news, collection_quality
-    from pipeline.analysis.editorial import ranked_news, ranked_filings, enrich_candidates, evidence_cache
+    from pipeline.analysis.editorial import ranked_news, ranked_filings, enrich_candidates, evidence_cache, classify_freshness
     from pipeline.analysis.official import collect_official, official_excerpt, collect_company_filings
     raw_news, source_status = collect_news(now, m.crawl_naver_news)
     official, statuses = collect_official(now)
@@ -158,14 +158,13 @@ def daily(store):
     # This keeps the daily conclusion connected to the same evidence readers see.
     from pipeline.analysis.daily_desk import build_issue_desk
     cache = evidence_cache(observation_history, now)
-    past_urls={x.get('url') or x.get('link') for r in observation_history for x in r.get('events',{}).get('news',[])}
-    for item in raw_news:
-        item['event_freshness']='carry' if (item.get('url') or item.get('link')) in past_urls else 'new'
+    candidates=classify_freshness(raw_news, observation_history, cutoff)
     def fetch(url, media): return official_excerpt(url) or m.fetch_news_article_excerpt(url, media=media)
-    news = ranked_news(enrich_candidates(raw_news, cutoff, fetch, cache), cutoff, 8, morning=m.IS_MORNING)
+    news = ranked_news(classify_freshness(enrich_candidates(candidates, cutoff, fetch, cache), observation_history, cutoff),
+                       cutoff, 8, morning=m.IS_MORNING)
     import intraday as intraday_collectors
     dart_status = {}
-    darts = intraday_collectors.enrich_dart_document_excerpts(intraday_collectors.score_dart_events(intraday_collectors.fetch_dart_events(limit=50, diagnostics=dart_status, lookback_days=(3 if now.weekday() == 0 else 1) if m.IS_MORNING else 0)), cache=cache)
+    darts = intraday_collectors.enrich_dart_document_excerpts(intraday_collectors.score_dart_events(intraday_collectors.fetch_dart_events(limit=50, diagnostics=dart_status, lookback_days=(3 if now.weekday() == 0 else 1) if m.IS_MORNING else 0)), cache=cache, diagnostics=dart_status)
     darts = ranked_filings(darts)
     dart_status.update(selected=len(darts), body_count=sum(x.get('content_status')=='filing_verified' for x in darts))
     session = edition_context(indexes, history, now)
@@ -228,7 +227,7 @@ def live(store):
     i.require_market_coverage(indexes, minimum=5, required=('kospi', 'kosdaq'))
     observation = snapshot(indexes, observation_history)
     from pipeline.analysis.newsroom import collect_news, collection_quality
-    from pipeline.analysis.editorial import ranked_news, ranked_filings, enrich_candidates, evidence_cache, new_events, scoring_events
+    from pipeline.analysis.editorial import ranked_news, ranked_filings, enrich_candidates, evidence_cache, classify_freshness, scoring_events
     from pipeline.analysis.official import collect_official, official_excerpt, collect_company_filings
     import main as m
     raw_news, source_status = collect_news(datetime.now(KST), m.crawl_naver_news)
@@ -244,12 +243,13 @@ def live(store):
     darts = i.fetch_dart_events(limit=50, diagnostics=dart_status)
     cutoff = datetime.now(i.KST)
     start, end = i.observation_window(history, cutoff)
-    news = i.score_news_events(new_events(i.filter_unseen_events(news, history, 'news', cutoff),history,cutoff))
+    candidates = classify_freshness(i.filter_unseen_events(news, history, 'news', cutoff),observation_history,cutoff)
+    news = i.score_news_events(candidates)
     cache = evidence_cache(observation_history,cutoff)
     def fetch(url, media): return official_excerpt(url) or i.fetch_news_article_excerpt(url,media=media)
-    news = ranked_news(i.score_news_events(enrich_candidates(news,cutoff,fetch,cache)),cutoff,8)
+    news = ranked_news(i.score_news_events(classify_freshness(enrich_candidates(news,cutoff,fetch,cache),observation_history,cutoff)),cutoff,8)
     darts = i.score_dart_events(i.filter_unseen_events(darts, history, 'dart', cutoff))
-    darts = i.enrich_dart_document_excerpts(darts,cache=cache)
+    darts = i.enrich_dart_document_excerpts(darts,cache=cache,diagnostics=dart_status)
     scored_news, scored_darts = scoring_events(news), scoring_events(darts)
     sectors = i.detect_sector_rotation(scored_news, scored_darts)
     sentiment = i.build_sentiment(indexes, scored_news, scored_darts, sectors, calibration)
@@ -378,6 +378,12 @@ def run(kind):
         status = 'unknown'
     store.update_run(run_id, token, notification_status=status)
     print(f'Published {kind}: {run_id}; notification: {status}')
+    sources = payload.get('events', {}).get('collection', {}).get('sources', [])
+    degraded = [f"{s['section']}={s['status']}" for s in sources if s.get('status') in ('failed','partial','not_configured')]
+    if payload.get('economic_calendar', {}).get('status') == 'partial':
+        degraded.append('경제 일정=partial')
+    if degraded:
+        print('::warning::발행 완료 · 일부 출처 미확보: ' + ', '.join(degraded))
 
 
 if __name__ == '__main__':

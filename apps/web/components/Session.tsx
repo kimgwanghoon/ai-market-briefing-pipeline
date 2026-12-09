@@ -4,14 +4,16 @@ import { NewsThumbnail } from './NewsThumbnail';
 
 export function EvidenceNotice({payload}: {payload:Payload}) {
   const collection=payload.events?.collection;
-  const dartStatus=payload.events?.dart_collection?.status;
+  const dart=payload.events?.dart_collection;
+  const dartStatus=dart?.status;
   const evidence=payload.evidence_assessment;
   const differences=Object.entries(payload.cross_source_checks || {}).filter(([,check])=>check.status==='different');
   const reused=Object.entries(payload.indexes || payload.market_signals || {}).filter(([,quote])=>quote.source_warning);
   return <>{evidence && <p className={evidence.verified ? 'muted' : 'notice'}><strong>근거 상태 · {evidence.status}</strong> — {evidence.guidance}</p>}
     {collection && <p className="muted">뉴스 후보 {collection.candidate_count}건 · 중복 통합 후 {collection.distinct_events}건 · 선정 {collection.selected}건 중 본문 {collection.body_count}건 확보{collection.new_count!==undefined && ` · 신규 ${collection.new_count} · 지속 ${collection.carry_count ?? 0} · 공식 ${collection.official_count ?? 0} · 원문 재사용 ${collection.reused_body_count ?? 0}`}</p>}
-    {collection?.sources?.length ? <details><summary>뉴스 출처별 수집 상태</summary>{collection.sources.map((source,i)=><p key={i}>{source.section} · {source.status==='ok' ? '정상' : source.status==='partial' ? '일부' : source.status==='not_configured' ? '미설정' : source.status==='empty' ? '해당 없음' : '확인 필요'} · {source.accepted}건</p>)}</details> : null}
+    {collection?.sources?.length ? <details><summary>뉴스 출처별 수집 상태</summary>{collection.sources.map((source,i)=><p key={i}>{source.section} · {source.status==='ok' ? '정상' : source.status==='partial' ? '일부' : source.status==='not_configured' ? '미설정' : source.status==='empty' ? '해당 없음' : '확인 필요'} · {source.accepted}건{source.error && ` · ${source.error}`}{source.company_errors && Object.keys(source.company_errors).length>0 && ` · ${Object.entries(source.company_errors).map(([ticker,code])=>`${ticker}: ${code}`).join(', ')}`}</p>)}</details> : null}
     {payload.events?.dart_collection?.selected!==undefined && <p className="muted">공시 원문 {payload.events.dart_collection.body_count ?? 0}/{payload.events.dart_collection.selected}건 · 조회 페이지 {payload.events.dart_collection.pages_read ?? 0}/{payload.events.dart_collection.total_pages ?? 0}</p>}
+    {!!dart?.original_attempts && <details><summary>공시 원문 조회 진단 · {dart.original_attempts}건</summary><p>OpenDART · {Object.entries(dart.original_api_results || {}).map(([code,count])=>`${code} ${count}건`).join(' · ')}</p><p>공개 뷰어 · {Object.entries(dart.viewer_results || {}).map(([code,count])=>`${code} ${count}건`).join(' · ')}</p></details>}
     {dartStatus && ['failed','not_configured','partial'].includes(dartStatus) && <p className="notice">공시 {dartStatus==='failed'?'수집 실패':dartStatus==='partial'?'일부만 수집':'수집 미설정'} · 공시가 없다는 의미가 아닙니다.</p>}
     {payload.generation && <p className="notice">시장 요약 작성 상태 · {payload.generation.reason}{payload.generation.model && ` · ${payload.generation.model}`}{payload.generation.usage?.total_tokens!==undefined && ` · ${payload.generation.usage.total_tokens} tokens`}</p>}
     {differences.length>0 && <p className="notice" role="alert">출처 간 가격 차이: {differences.map(([key])=>key.toUpperCase()).join(', ')}. 수집시각·원문 확인 전 해당 지표 해석을 보류하세요.</p>}

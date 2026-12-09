@@ -75,7 +75,8 @@ def check(now=None):
             'kind': f'eq.{kind}', 'target_at': f'eq.{target.isoformat()}',
             'select': 'status,notification_status', 'limit': '1'})
         if not rows or rows[0]['status'] != 'complete':
-            issues.append(f'{kind} {target:%m-%d %H:%M} KST 예약분 미발행: QStash 전달·Actions 로그 확인')
+            status = rows[0]['status'] if rows else '미접수'
+            issues.append(f'{kind} {target:%m-%d %H:%M} KST 정규 슬롯 미발행 ({status}): 호출·수집 로그 확인')
         elif rows[0]['notification_status'] in ('failed', 'unknown', 'sending', 'pending'):
             issues.append(f'{kind} {target:%m-%d %H:%M} KST 발행 완료, Discord 전달 확인 필요')
     if issues:

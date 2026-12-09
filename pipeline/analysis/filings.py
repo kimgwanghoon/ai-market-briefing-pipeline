@@ -4,6 +4,8 @@ from zipfile import ZipFile, BadZipFile
 from defusedxml import ElementTree as ET
 import requests
 import re
+import re
+from pipeline.analysis.source_status import failure_code
 
 
 def extract_document(data, limit=1600):
@@ -28,15 +30,35 @@ def extract_document(data, limit=1600):
     return ''
 
 
-def fetch_original(receipt, key, limit=1600):
-    if not key or not re.fullmatch(r'\d{14}',receipt):return ''
+def fetch_original(receipt, key, limit=1600, diagnostics=None):
+    def result(code, excerpt=''):
+        if diagnostics is not None:
+            diagnostics['status'] = code
+        return excerpt
+
+    if not key:
+        return result('not_configured')
+    if not re.fullmatch(r'\d{14}',receipt):
+        return result('invalid_receipt')
     try:
         with requests.get('https://opendart.fss.or.kr/api/document.xml',params={'crtfc_key':key,'rcept_no':receipt},timeout=(5,12),stream=True,allow_redirects=False) as res:
             res.raise_for_status()
-            if res.status_code!=200:return ''
+            if res.status_code!=200:
+                return result(f'HTTP_{res.status_code}')
             data=bytearray()
             for chunk in res.iter_content(32768):
-                if len(data)+len(chunk)>5_000_000:return ''
+                if len(data)+len(chunk)>5_000_000:
+                    return result('size_limit')
                 data.extend(chunk)
-        return extract_document(bytes(data),limit)
-    except requests.RequestException:return ''
+        if not data.startswith(b'PK'):
+            try:
+                code = ET.fromstring(data).findtext('.//status','')
+                if re.fullmatch(r'[0-9]{3}',code):
+                    return result('DART_'+code)
+            except (ET.ParseError, ValueError):
+                pass
+            return result('unexpected_format')
+        excerpt=extract_document(bytes(data),limit)
+        return result('verified' if excerpt else 'zip_no_readable_document',excerpt)
+    except requests.RequestException as exc:
+        return result(failure_code(exc))

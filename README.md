@@ -92,3 +92,10 @@ Live and daily reports retain timestamp-validated sector representative ETF pric
 New live reports freeze a simple momentum benchmark at generation time and score it only against later actual observations at 120 minutes and the close (±5 minutes). This is a research baseline, not a forecast or investment recommendation.
 
 Weekly reports use the last completed Monday–Friday week, compare verified Korean and US closes with the prior week's last close, and preserve source IDs and compact observation references instead of copying full reports. Missing closes remain N/A. Existing weekly reports retain their original calculation. The internal Saturday schedule is unchanged.
+
+### 운영 점검과 공식 출처 설정
+
+- QStash 장중 예약은 한국시간 평일 09:30·11:30·13:30·15:30만 유지합니다. 이전 15:20 예약은 중지합니다. 슬롯 외 자동 호출은 발행 작업 없이 종료되며, 정규 슬롯 미발행은 기존 감시 작업이 따로 확인합니다.
+- SEC 공개 EDGAR는 API 키가 없습니다. GitHub Actions **Variables**의 `SEC_USER_AGENT`에 예: `Market Briefing 운영 연락처 <실제 업무용 이메일>`을 설정하면 기업별 submissions를 사용합니다. SEC 접수시각과 조회 실패 코드는 구분해서 저장합니다.
+- OpenDART 공시 목록과 원문은 같은 Actions **Secret** `DART_API_KEY`를 사용합니다. 경제 일정은 BLS 공식 ICS와 공식 월간표, Fed는 공식 일정표를 사용하며 별도 키가 없습니다.
+- KIS 실제 업종지수·수급은 별도 Actions **Secrets** `KIS_APP_KEY`, `KIS_APP_SECRET`이 필요합니다. 주간 전략은 현 GitHub Actions 예약을 유지합니다.

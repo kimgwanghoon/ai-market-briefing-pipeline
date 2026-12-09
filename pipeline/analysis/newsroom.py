@@ -61,6 +61,18 @@ def event_key(item):
 
 def recap_key(item):
     text = item.get('title', '').lower()
+    day = str(item.get('published_at') or item.get('time') or item.get('observed_at') or '')[:10]
+    if len(day) == 10 and not item.get('official_source'):
+        us_broad = any(w in text for w in ('뉴욕증시','뉴욕 증시','미국증시','미국 증시','미 증시','미증시','뉴욕장','뉴욕 장'))
+        separate = any(w in text for w in ('선물','장중','시간외','개장','프리뷰','전망','예상'))
+        # A whole-market US recap can mention FOMC or an industry in its
+        # headline without becoming an independent event.
+        if us_broad and not separate and any(w in text for w in ('마감','일제','다우','3대 지수','나스닥','기술주')):
+            main = re.split(r'…|\.\.\.|[;:]', text, maxsplit=1)[0]
+            up = any(w in main for w in ('상승','급등','랠리','반등','강세'))
+            down = any(w in main for w in ('하락','급락','약세'))
+            if up != down:
+                return (day,'미국 정규장 마감','상승' if up else '하락')
     if category(item) in ('기업 실적','기업 사건','정책·금리'):
         return None
     if not any(w in text for w in ('증시','나스닥','코스피','반도체주','랠리')):
@@ -92,7 +104,8 @@ def cluster_news(items):
             day = str(item.get('published_at') or item.get('time') or item.get('observed_at') or '')[:10]
             base_day = str(base.get('published_at') or base.get('time') or base.get('observed_at') or '')[:10]
             same_session = not day or not base_day or day == base_day
-            if (event_key(item) and event_key(item) == event_key(base)) or (url and url == (base.get('url') or base.get('link'))) or (same_session and (title == a or similarity >= .58)) or (recap_key(item) and recap_key(item) == recap_key(base)):
+            existing_id = item.get('event_group_id')
+            if (existing_id and existing_id == base.get('event_group_id')) or (event_key(item) and event_key(item) == event_key(base)) or (url and url == (base.get('url') or base.get('link'))) or (same_session and (title == a or similarity >= .58)) or (recap_key(item) and recap_key(item) == recap_key(base)):
                 match = group
                 break
         if match is None:
@@ -102,9 +115,13 @@ def cluster_news(items):
     result = []
     for group in clusters:
         # A directly readable article is preferable to a discovery redirect.
-        group.sort(key=lambda x: (bool(x.get('article_excerpt')), 'news.naver.com' in (x.get('url') or x.get('link') or ''), len(x.get('description') or x.get('listing_summary') or '')), reverse=True)
+        group.sort(key=lambda x: (bool(x.get('article_excerpt')), bool(x.get('official_source')), 'news.naver.com' in (x.get('url') or x.get('link') or ''), len(x.get('description') or x.get('listing_summary') or '')), reverse=True)
         item = dict(group[0])
         item['category'] = category(item)
+        # Preserve the classification when an alternate becomes representative.
+        from hashlib import sha256
+        key = event_key(item) or recap_key(item)
+        item['event_group_id'] = item.get('event_group_id') or (sha256(repr(key).encode()).hexdigest()[:20] if key else None)
         related = [source for x in group for source in x.get('related_sources', [])]
         related += [{'title': x.get('title'), 'url': x.get('url') or x.get('link'), 'source': x.get('source') or x.get('press'), 'published_at':x.get('published_at') or x.get('time'), 'official_source':bool(x.get('official_source')), 'official_filing':bool(x.get('official_filing'))} for x in group[1:]]
         seen = {item.get('url') or item.get('link')}

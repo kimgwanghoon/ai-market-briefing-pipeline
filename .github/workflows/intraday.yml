@@ -22,7 +22,7 @@ on:
           - "00"
           - "30"
       target_kst:
-        description: "선택 목표 시각 (YYYY-MM-DD HH:00:00 또는 HH:30:00 KST)"
+        description: "선택 목표 시각 (YYYY-MM-DD 09/11/13/15:30:00 KST)"
         required: false
         type: string
 
@@ -40,21 +40,55 @@ jobs:
   intraday:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      skipped_slot: ${{ steps.slot.outputs.skip }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: master
 
+      - name: Align scheduled generation to target time
+        id: slot
+        if: inputs.align_to_target == true || inputs.align_to_half_hour == true
+        shell: bash
+        env:
+          REQUESTED_TARGET: ${{ inputs.target_kst }}
+        run: |
+          # QStash now calls at 09:30, 11:30, 13:30, 15:30 KST.
+          # Resolve the last eligible slot, including a delayed runner start.
+          target=$(python3 - <<'EOF'
+          import os
+          from datetime import datetime
+          from pipeline.analysis.calendar import KST, resolve_dispatch_slot
+          now = datetime.now(KST)
+          explicit = os.environ.get('REQUESTED_TARGET', '').strip()
+          slot = resolve_dispatch_slot(now, explicit)
+          print(slot.strftime('%Y-%m-%d %H:%M:%S') if slot else '')
+
+          EOF
+          )
+          if [ -z "$target" ]; then
+            echo "Slot-outside dispatch: skipped without collecting or publishing."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "예약 슬롯 외 호출: 발행 없이 종료" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          target_epoch=$(TZ=Asia/Seoul date -d "$target" +%s)
+          delay_seconds=$(($(date -u +%s)-target_epoch))
+          echo "SCHEDULE_TARGET_KST=$(TZ=Asia/Seoul date -d "@${target_epoch}" +'%Y-%m-%d %H:%M:%S')" >> "$GITHUB_ENV"
+          echo "SCHEDULE_DELAY_SECONDS=${delay_seconds}" >> "$GITHUB_ENV"
+          echo "Generation delay: ${delay_seconds}s"
+
       - name: Checkout published history
-        if: vars.STORAGE_BACKEND == 'json'
+        if: steps.slot.outputs.skip != 'true' && vars.STORAGE_BACKEND == 'json'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: gh-pages
           path: pages-history
 
       - name: Restore published data and live page
-        if: vars.STORAGE_BACKEND == 'json'
+        if: steps.slot.outputs.skip != 'true' && vars.STORAGE_BACKEND == 'json'
         run: |
           if [ -d pages-history/data ]; then
             mkdir -p public/data
@@ -66,50 +100,22 @@ jobs:
           fi
 
       - name: Setup Python
+        if: steps.slot.outputs.skip != 'true'
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.11"
           cache: pip
 
       - name: Install dependencies
+        if: steps.slot.outputs.skip != 'true'
         run: python -m pip install --upgrade pip && pip install -r requirements.txt
 
       - name: Run quality checks
+        if: steps.slot.outputs.skip != 'true'
         run: python -m compileall -q pipeline main.py intraday.py weekly_report.py && python -m unittest discover -s tests -v
 
-      - name: Align scheduled generation to target time
-        if: inputs.align_to_target == true || inputs.align_to_half_hour == true
-        shell: bash
-        env:
-          REQUESTED_TARGET: ${{ inputs.target_kst }}
-          TARGET_MINUTE: ${{ inputs.target_minute }}
-        run: |
-          # QStash now calls at 09:30, 11:30, 13:30, 15:30 KST.
-          # Resolve the last eligible slot, including a delayed runner start.
-          target=$(python - <<'EOF'
-          import os
-          from datetime import datetime
-          from pipeline.analysis.calendar import KST, scheduled_slot
-          now = datetime.now(KST)
-          explicit = os.environ.get('REQUESTED_TARGET', '').strip()
-          if explicit:
-              slot = datetime.strptime(explicit, '%Y-%m-%d %H:%M:%S').replace(tzinfo=KST)
-              if not 0 <= (now-slot).total_seconds() <= 2700:
-                  raise SystemExit('Explicit target must be a recent observation slot')
-          else:
-              slot = scheduled_slot(now)
-              if slot is None:
-                  raise SystemExit('No recent scheduled slot; use manual dispatch with alignment disabled')
-          print(slot.strftime('%Y-%m-%d %H:%M:%S'))
-          EOF
-          )
-          target_epoch=$(TZ=Asia/Seoul date -d "$target" +%s)
-          delay_seconds=$(($(date -u +%s)-target_epoch))
-          echo "SCHEDULE_TARGET_KST=$(TZ=Asia/Seoul date -d "@${target_epoch}" +'%Y-%m-%d %H:%M:%S')" >> "$GITHUB_ENV"
-          echo "SCHEDULE_DELAY_SECONDS=${delay_seconds}" >> "$GITHUB_ENV"
-          echo "Generation delay: ${delay_seconds}s"
-
       - name: Generate intraday snapshot
+        if: steps.slot.outputs.skip != 'true'
         env:
           KIS_APP_KEY: ${{ secrets.KIS_APP_KEY }}
           KIS_APP_SECRET: ${{ secrets.KIS_APP_SECRET }}
@@ -125,11 +131,11 @@ jobs:
         run: python intraday.py
 
       - name: Prepare intraday publish directory
-        if: vars.STORAGE_BACKEND == 'json'
+        if: steps.slot.outputs.skip != 'true' && vars.STORAGE_BACKEND == 'json'
         run: mkdir -p intraday_publish/data/intraday && cp public/live.html intraday_publish/live.html && cp -r public/data/intraday/. intraday_publish/data/intraday/
 
       - name: Save legacy JSON publish artifact
-        if: vars.STORAGE_BACKEND == 'json'
+        if: steps.slot.outputs.skip != 'true' && vars.STORAGE_BACKEND == 'json'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: legacy-pages
@@ -143,7 +149,7 @@ jobs:
         run: python -m pipeline.jobs.health --failure
 
   deploy-legacy:
-    if: vars.STORAGE_BACKEND == 'json'
+    if: vars.STORAGE_BACKEND == 'json' && needs.intraday.outputs.skipped_slot != 'true'
     needs: intraday
     runs-on: ubuntu-latest
     permissions:

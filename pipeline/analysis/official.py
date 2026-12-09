@@ -7,8 +7,9 @@ from bs4 import BeautifulSoup
 import requests
 from pipeline.analysis.calendar import KST
 from pipeline.safe_http import read_html
+from pipeline.analysis.source_status import failure_code
 
-FEEDS={'Fed':('https://www.federalreserve.gov/feeds/press_monetary.xml','www.federalreserve.gov'), 'SEC':('https://www.sec.gov/News/Page/RSS/Page/1356125649507','www.sec.gov'), 'NVIDIA IR':('https://nvidianews.nvidia.com/cats/press_release.xml','nvidianews.nvidia.com'), 'AMD IR':('https://ir.amd.com/news-events/press-releases/rss','ir.amd.com')}
+FEEDS={'Fed':('https://www.federalreserve.gov/feeds/press_monetary.xml','www.federalreserve.gov'), 'NVIDIA IR':('https://nvidianews.nvidia.com/cats/press_release.xml','nvidianews.nvidia.com'), 'AMD IR':('https://ir.amd.com/news-events/press-releases/rss','ir.amd.com')}
 
 
 def collect_official(now, lookback=3):
@@ -16,9 +17,7 @@ def collect_official(now, lookback=3):
     for source,(url,host) in FEEDS.items():
         count=0
         try:
-            import os
-            agent=os.getenv('SEC_USER_AGENT','').strip() if source=='SEC' else ''
-            headers={'User-Agent':agent or 'Market Research Desk public releases reader'}
+            headers={'User-Agent':'Market Research Desk public releases reader'}
             for hop in range(3):
                 with requests.get(url,headers=headers,timeout=(5,10),stream=True,allow_redirects=False) as response:
                     if response.status_code in (301,302,303,307,308):
@@ -53,13 +52,13 @@ def collect_official(now, lookback=3):
                 count+=1
             status.append({'section':source,'status':'ok','accepted':count})
         except Exception as exc:
-            status.append({'section':source,'status':'partial' if count else 'failed','accepted':count,'error':type(exc).__name__})
+            status.append({'section':source,'status':'partial' if count else 'failed','accepted':count,'error':failure_code(exc)})
     return rows,status
 
 
 def official_excerpt(url):
     host=urlsplit(url).hostname
-    if host not in {host for _,host in FEEDS.values()}|{'investor.nvidia.com'}:return ''
+    if host not in {host for _,host in FEEDS.values()}|{'investor.nvidia.com','www.sec.gov'}:return ''
     # Declare the SEC client on both submission and document requests.
     import os
     agent=os.getenv('SEC_USER_AGENT','').strip()
@@ -94,16 +93,19 @@ def collect_company_filings(now, tickers=('NVDA','MSFT','AAPL','AMD','AAOI','AXT
                 data.extend(chunk)
         import json
         return json.loads(data)
-    try:
-        directory=get_json('https://www.sec.gov/files/company_tickers.json')
-        lookup={x['ticker']:x for x in directory.values() if x.get('ticker') in tickers}
-    except Exception:return [],{'section':'SEC 기업 공시','status':'failed','accepted':0}
-    rows=[];failed=0
+    # Stable issuer identifiers avoid a separate www.sec.gov directory request
+    # (and a failure of that request blocking all data.sec.gov submissions).
+    lookup={'NVDA':1045810,'MSFT':789019,'AAPL':320193,'AMD':2488,'AAOI':1158114,'AXTI':1051627}
+    rows=[]; errors={}; checked=0
     for ticker in tickers:
-        if ticker not in lookup:continue
+        if ticker not in lookup:
+            errors[ticker]='unknown_cik'
+            continue
         try:
             time.sleep(.2)
-            info=lookup[ticker];cik=int(info['cik_str']);recent=get_json(f'https://data.sec.gov/submissions/CIK{cik:010d}.json')['filings']['recent']
+            cik=lookup[ticker]
+            info=get_json(f'https://data.sec.gov/submissions/CIK{cik:010d}.json')
+            recent=info['filings']['recent']
             for form,acc,doc,accepted in zip(recent['form'][:20],recent['accessionNumber'][:20],recent['primaryDocument'][:20],recent['acceptanceDateTime'][:20]):
                 if form not in ('8-K','10-Q','10-K','6-K','20-F','S-3','424B5'):continue
                 if not re.fullmatch(r'[0-9-]+',acc) or not re.fullmatch(r'[A-Za-z0-9_.-]+',doc):continue
@@ -112,8 +114,11 @@ def collect_company_filings(now, tickers=('NVDA','MSFT','AAPL','AMD','AAOI','AXT
                 stamp=stamp.astimezone(KST)
                 if not now-timedelta(days=3)<=stamp<=now:continue
                 url=f'https://www.sec.gov/Archives/edgar/data/{cik}/{acc.replace("-","")}/{doc}'
-                title=f'{ticker} ({info["title"]}) SEC {form} 공시'
+                title=f'{ticker} ({info.get("name", ticker)}) SEC {form} 공시'
                 date=stamp.strftime('%Y-%m-%d %H:%M:%S')
                 rows.append({'title':title,'url':url,'link':url,'event_id':acc,'source':'SEC EDGAR','press':'SEC EDGAR','published_at':date,'time':date,'official_source':True,'official_filing':True,'category':'기업 사건','discovery_section':'공식 해외 발표'})
-        except Exception:failed+=1
-    return rows,{'section':'SEC 기업 공시','status':'partial' if failed else 'ok','accepted':len(rows),'failed_companies':failed}
+            checked += 1
+        except Exception as exc:
+            errors[ticker]=failure_code(exc)
+    return rows,{'section':'SEC 기업 공시','status':('partial' if checked else 'failed') if errors else 'ok',
+                 'accepted':len(rows),'failed_companies':len(errors),'company_errors':errors}

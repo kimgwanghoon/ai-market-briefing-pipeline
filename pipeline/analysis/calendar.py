@@ -33,6 +33,15 @@ def scheduled_slot(now):
     return max(prior) if prior else None
 
 
+def resolve_dispatch_slot(now, explicit=''):
+    if not explicit:
+        return scheduled_slot(now)
+    slot = datetime.strptime(explicit, '%Y-%m-%d %H:%M:%S').replace(tzinfo=KST)
+    if slot.hour not in LIVE_HOURS or slot.minute != 30 or slot.second or not timedelta(0) <= now-slot <= timedelta(minutes=45):
+        raise ValueError('Explicit target must be a recent configured slot')
+    return slot
+
+
 def valid_live_quote(quote, now, bounds):
     from pipeline.analysis.research import source_time
     stamp = source_time(quote.get('source_timestamp'))
@@ -75,3 +84,19 @@ def mark_us_reference(markets, now):
                             'source_warning':'미국 최근 완료 세션의 기준시각과 맞지 않아 이번 분석에서 제외했습니다.',
                             'rejected_observation': {'quote':dict(q)}}
     return markets
+
+
+def live_schedule(now, days=14):
+    """Expose only planned KRX slots which lie inside the regular session."""
+    start = now.astimezone(KST).date()
+    slots = []
+    for offset in range(days+1):
+        day = start+timedelta(days=offset)
+        bounds = session_bounds(day)
+        if not bounds:
+            continue
+        for hour in LIVE_HOURS:
+            slot = datetime.combine(day, datetime.min.time(), KST).replace(hour=hour,minute=30)
+            if bounds[0] <= slot <= bounds[1]:
+                slots.append(slot.isoformat())
+    return {'from':start.isoformat(),'through':(start+timedelta(days=days)).isoformat(),'slots':slots}

@@ -27,13 +27,46 @@ def rank(item, now):
     return round(material*4+4*broad+freshness+body+min(3,abs(float(item.get('impact_score') or 0)))+2*bool(item.get('official_source')),2)
 
 
+def classify_freshness(items, history, now):
+    """Share identities between editions; preserve publication and discovery clocks."""
+    def keys(item):
+        url = item.get('url') or item.get('link')
+        day = published(item)
+        title = normalized_title(item)
+        candidates = [('url', url) if url else None, ('title',day.date(),title) if day and title else None,
+                      item.get('event_group_id'),event_key(item),recap_key(item)]
+        for alternate in item.get('related_sources', []):
+            if alternate.get('url'):
+                candidates.append(('url',alternate['url']))
+        return [k for k in candidates if k]
+
+    prior = {}
+    for report in history:
+        ref = published({'time':report.get('timestamp') or report.get('generated_at')})
+        for item in report.get('events', {}).get('news', []):
+            seen = published({'time':item.get('first_seen_at')}) or ref
+            if seen and seen > now:
+                continue
+            for key in keys(item):
+                if key not in prior or (seen and (not prior[key] or seen < prior[key])):
+                    prior[key] = seen
+    result=[]
+    for item in items:
+        stamp = published(item)
+        if not stamp or stamp > now:
+            continue
+        keys_seen = [prior[k] for k in keys(item) if k in prior]
+        known = [val for val in keys_seen if val]
+        # Old official material may still provide context; it must not be
+        # presented as newly announced or counted as a new scoring input.
+        carry = bool(keys_seen) or now-stamp > timedelta(hours=24) or item.get('event_freshness')=='carry'
+        result.append({**item,'event_freshness':'carry' if carry else 'new',
+                       'first_seen_at':(min(known) if known else now).isoformat()})
+    return result
+
+
 def new_events(items, history, now):
-    # Do not rescore another coverage of a previously identified event. Do not
-    # conflate unrelated events from the same company or different sessions.
-    old=[x for r in history for x in r.get('events',{}).get('news',[]) if published(x) and published(x).date()==now.date()]
-    known={key for x in old for key in (event_key(x),recap_key(x)) if key}
-    titles={normalized_title(x) for x in old}
-    return [x for x in items if normalized_title(x) not in titles and not any(k in known for k in (event_key(x),recap_key(x)) if k)]
+    return [x for x in classify_freshness(items,history,now) if x['event_freshness']=='new']
 
 
 def evidence_cache(history, now):

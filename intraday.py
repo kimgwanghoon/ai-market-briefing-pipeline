@@ -544,15 +544,21 @@ def enrich_news_article_excerpts(events: List[dict], limit: int = 5) -> List[dic
     return enriched
 
 
-def fetch_dart_document_excerpt(rcept_no: str, limit: int = 1600) -> str:
+def fetch_dart_document_excerpt(rcept_no: str, limit: int = 1600, diagnostics=None) -> str:
     """Read the public DART viewer document when the filing exposes one.
 
     The list API contains only a title.  This deliberately returns an empty
     string rather than guessing when DART's viewer markup changes or a filing
     is not publicly readable.
     """
+    from pipeline.analysis.source_status import failure_code
+    def result(status, excerpt=""):
+        if diagnostics is not None:
+            diagnostics["status"] = status
+        return excerpt
+
     if not rcept_no or not re.fullmatch(r"\d{14}", str(rcept_no)):
-        return ""
+        return result("invalid_receipt")
     headers = {"User-Agent": "Mozilla/5.0"}
     try:
         viewer = requests.get(
@@ -562,9 +568,12 @@ def fetch_dart_document_excerpt(rcept_no: str, limit: int = 1600) -> str:
         viewer.raise_for_status()
         # The landing page is navigation, not filing evidence. Only follow
         # an explicit document viewer call with all required parameters.
-        document_match = re.search(r"viewDoc\(\s*['\"](\d+)['\"]\s*,\s*['\"](\d+)['\"]\s*,\s*['\"](\d+)['\"]\s*,\s*['\"](\d+)['\"]\s*,\s*['\"](\d+)['\"]\s*,\s*['\"]([a-zA-Z0-9_.-]+)['\"]\s*\)", viewer.text)
+        # DART's current signature adds an optional seventh TOC argument.
+        # It is used by the UI only, not by the viewer HTTP endpoint.
+        pattern = r"""viewDoc\(\s*['"](\d+)['"]\s*,\s*['"](\d+)['"]\s*,\s*['"](\d+)['"]\s*,\s*['"](\d+)['"]\s*,\s*['"](\d+)['"]\s*,\s*['"]([a-zA-Z0-9_.-]+)['"](?:\s*,\s*['"][a-zA-Z0-9_.-]*['"])?\s*\)"""
         keys = ('rcpNo', 'dcmNo', 'eleId', 'offset', 'length', 'dtd')
-        params = dict(zip(keys, document_match.groups())) if document_match else {}
+        params = next((dict(zip(keys, match.groups())) for match in re.finditer(pattern, viewer.text)
+                       if match[1] == rcept_no), {})
         if not params:
             # DART also builds the viewer from per-node JavaScript properties.
             # Never combine fields belonging to different document nodes.
@@ -577,44 +586,59 @@ def fetch_dart_document_excerpt(rcept_no: str, limit: int = 1600) -> str:
                            and v['rcpNo'] == rcept_no
                            and all(v[k].isdigit() for k in keys[:-1])), {})
         if not params or params.get('rcpNo') != rcept_no:
-            return ""
+            return result("document_reference_missing")
         document = requests.get(
             "https://dart.fss.or.kr/report/viewer.do",
             params=params, headers=headers, timeout=10,
         )
         document.raise_for_status()
-    except requests.RequestException:
-        return ""
+    except requests.RequestException as exc:
+        return result(failure_code(exc))
     soup = BeautifulSoup(document.text, "html.parser")
     for node in soup(["script", "style", "noscript"]):
         node.decompose()
     text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True)).strip()
     # Viewer navigation chrome is common; a very short result is not evidence.
-    return text[:limit] if len(text) >= 80 else ""
+    return result("verified", text[:limit]) if len(text) >= 80 else result("body_too_short")
 
 
-def enrich_dart_document_excerpts(events: List[dict], limit: int = 5, cache=None) -> List[dict]:
-    """Attach verified filing text to the material DART events shown to users."""
-    ranked = sorted(events, key=lambda item: abs(float(item.get("impact_score", 0) or 0)), reverse=True)
-    selected = {str(item.get("event_id") or "") for item in ranked[:limit]}
-    enriched = []
+def enrich_dart_document_excerpts(events: List[dict], limit: int = 8, cache=None, diagnostics=None) -> List[dict]:
+    """Try more candidates than the five display slots, with a bounded worker pool."""
+    from collections import Counter
+    from concurrent.futures import ThreadPoolExecutor
+    from pipeline.analysis.filings import fetch_original
+    ranked = sorted(events, key=lambda item: (abs(float(item.get("impact_score", 0) or 0)),str(item.get('published_at') or '')), reverse=True)
+    selected = list(dict.fromkeys(str(x.get('event_id') or '') for x in ranked if x.get('event_id')))[:limit]
+    lookup = {str(x.get('event_id') or ''):x for x in events}
+
+    def verify(receipt):
+        item = lookup[receipt]
+        excerpt = (cache or {}).get(item.get('url'),{}).get('article_excerpt')
+        if excerpt:
+            return receipt,excerpt,'cached','not_needed'
+        detail={}
+        excerpt=fetch_original(receipt,DART_API_KEY,diagnostics=detail)
+        if excerpt:
+            return receipt,excerpt,detail['status'],'not_needed'
+        viewer={}
+        excerpt=fetch_dart_document_excerpt(receipt,diagnostics=viewer)
+        return receipt,excerpt,detail.get('status','unknown'),viewer.get('status','unknown')
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        attempted = {r:(text,api,viewer) for r,text,api,viewer in pool.map(verify,selected)}
+    if diagnostics is not None:
+        diagnostics['original_attempts']=len(attempted)
+        diagnostics['original_api_results']=dict(Counter(x[1] for x in attempted.values()))
+        diagnostics['viewer_results']=dict(Counter(x[2] for x in attempted.values()))
+        diagnostics['original_samples']=[{'receipt':r,'api':api,'viewer':viewer} for r,(_,api,viewer) in attempted.items()]
+    enriched=[]
     for event in events:
-        item = dict(event)
-        if str(item.get("event_id") or "") in selected:
-            from pipeline.analysis.filings import fetch_original
-            cached=(cache or {}).get(item.get('url'),{})
-            excerpt=cached.get('article_excerpt')
-            if excerpt:
-                item['body_reused']=True
-            else:
-                excerpt = fetch_original(str(item.get('event_id') or ''), DART_API_KEY) or fetch_dart_document_excerpt(str(item.get("event_id") or ""))
-            if excerpt:
-                item["article_excerpt"] = excerpt
-                item["content_status"] = "filing_verified"
-            else:
-                item["content_status"] = "filing_title_only"
-        else:
-            item["content_status"] = "filing_title_only"
+        item=dict(event)
+        excerpt,api,viewer=attempted.get(str(item.get('event_id') or ''),('','not_selected','not_needed'))
+        item['content_status']='filing_verified' if excerpt else 'filing_title_only'
+        if excerpt:
+            item['article_excerpt']=excerpt
+            item['body_reused']=api=='cached'
         enriched.append(item)
     return enriched
 
